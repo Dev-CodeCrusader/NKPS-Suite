@@ -73,7 +73,7 @@ Free-tier notes: R2 includes **10 GB storage** and no egress fees; the Worker ru
    cd workers/files
    npx wrangler login
    ```
-5. **Set the Worker secrets** (each command prompts for the value; nothing is written to disk or committed):
+5. **Set the Worker secrets** (each command prompts for the value; nothing is written to disk or committed) — already done for this project:
    ```bash
    npx wrangler secret put SUPABASE_ANON_KEY      # sb_publishable_svdbHE13ZSlSYiPv5384hQ_jsQPz-iO
    npx wrangler secret put R2_ACCOUNT_ID          # step 2
@@ -81,6 +81,7 @@ Free-tier notes: R2 includes **10 GB storage** and no egress fees; the Worker ru
    npx wrangler secret put R2_SECRET_ACCESS_KEY   # step 3
    ```
    `SUPABASE_URL` and `ALLOWED_ORIGINS` are already set in `wrangler.toml`, so no action needed.
+   Note: the R2 access key/secret can only be minted in the dashboard — wrangler's OAuth session cannot create API tokens (`GET /user/tokens/permission_groups` → `403`).
 6. **Deploy and smoke-test** — already done for this project (`nkps-files`, version `7e2ffa3d`):
    ```bash
    pnpm --filter @nkps/files-worker exec wrangler deploy

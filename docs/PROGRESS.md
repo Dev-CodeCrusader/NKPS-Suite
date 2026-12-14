@@ -70,8 +70,8 @@ Update this file at the end of every session. Keep it short and factual.
 - **Account:** `3a337f5986b7da67f62c5b74c7b1f08c` (`nandalalatendu9@gmail.com`), workers.dev subdomain `nkps-suite`.
 - **Buckets:** `nkps-private` and `nkps-sensitive` created with `wrangler r2 bucket create`; both private, no public access.
 - **Worker:** `nkps-files` deployed (version `7e2ffa3d-9afa-49d6-96d3-b6ee0708d323`) → `https://nkps-files.nkps-suite.workers.dev`. `/health` returns `{"ok":true}`; an `OPTIONS` preflight from `https://suite.nkps.in` returns `204` with the correct `Access-Control-Allow-Origin`.
-- **Secrets set:** `SUPABASE_ANON_KEY`. `SUPABASE_URL` and `ALLOWED_ORIGINS` come from `wrangler.toml`.
-- **Outstanding:** `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY`. Creating an R2 S3 token is dashboard-only — wrangler's OAuth scope cannot mint API tokens (`GET /user/tokens/permission_groups` → `403`). Until both are set, `/upload-url` and `/download-url/:id` fail; `/health` is unaffected.
+- **Secrets set:** `SUPABASE_ANON_KEY`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` (last two are a dashboard-created R2 S3 token scoped to the two buckets). `SUPABASE_URL` and `ALLOWED_ORIGINS` come from `wrangler.toml`.
+- **End-to-end verified (real bytes through R2):** SQL `core.files` row → `POST /upload-url` (`200`, 90 s TTL) → `PUT` to the presigned R2 URL (`200`) → `POST /confirm-upload` (`200`, `sizeBytes: 24` read back from R2 `HEAD`) → `GET /download-url/:id` (`200`, 90 s TTL) → downloaded bytes **identical** to what was uploaded. Test file, row, temp admin user, and R2 object all removed afterwards.
 - **Fix applied:** `compatibility_date` moved `2026-12-15` → `2026-12-01`. Cloudflare rejects a date ahead of UTC "today" (`Can't set compatibility date in the future`) — the dev clock is IST, so 2026-12-15 local was still 2026-12-14 UTC.
 
 ## Decisions
@@ -116,14 +116,14 @@ supabase db push          # expect "Remote database is up to date"
 
 The `admin-create-user` Edge Function is deployed. Redeploy after editing it with `supabase functions deploy admin-create-user`.
 
-Sign in at `https://suite.nkps.in` with the seeded IT Admin (`lalatendu.nanda@nkps.in`, password from `SEED_ADMIN_PASSWORD` in `.env`, currently `ChangeMeOnFirstLogin!123`) — the app forces a password change on first login. Create other staff from Admin → Staff. `pnpm seed:admin` remains the idempotent way to re-seed/re-promote the first IT Admin once `SUPABASE_SERVICE_ROLE_KEY` is set locally.
+Sign in at `https://suite.nkps.in` with the seeded IT Admin (`lalatendu.nanda@nkps.in`, password from `SEED_ADMIN_PASSWORD` in `.env`, already changed at first login and not stored in this repo) — the app forces a password change on first login. Create other staff from Admin → Staff. `pnpm seed:admin` remains the idempotent way to re-seed/re-promote the first IT Admin once `SUPABASE_SERVICE_ROLE_KEY` is set locally.
 
 ## Known issues / pending
 - **Hosting not yet live**: `apps/web/dist` is built against the live project, but nothing has been uploaded. Chosen path: **SFTP** — add `HOSTINGER_SFTP_HOST/_USER/_PASSWORD` + `VITE_SUPABASE_URL/_ANON_KEY`, set the `HOSTINGER_DEPLOY_ENABLED=true` variable, then run `deploy-web.yml` (defaults: protocol `sftp`, port `65002`, remote dir `/home/u738929575/domains/suite.nkps.in/public_html`). Acceptance items needing the deployed URL (deep-link refresh, PWA install, realtime bell) are pending.
 - **Dashboard-only auth settings outstanding**: Site URL / redirect URLs (`https://suite.nkps.in`, `http://localhost:5173/**`), disable new sign-ups, custom SMTP. Nothing in SQL can set these.
-- **File worker deployed, R2 keys pending**: `nkps-files` is live at `https://nkps-files.nkps-suite.workers.dev` with `/health` green, but `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` are not set yet (dashboard-only step), so upload/download still fails.
+- **File service is operational**: `nkps-files` is live at `https://nkps-files.nkps-suite.workers.dev`, both R2 buckets exist, and the upload/confirm/download chain was verified with real bytes.
 - **`rls-live-check` CI job** is skipped until the `SUPABASE_DB_URL` secret is set; it then runs the full `supabase/tests/rls.sql` against the live DB.
 - **Sensitive-view audit**: `core.log_view()` exists but UI screens that must call it arrive with the Students module (M5).
 - **Notification delivery** is in-app (Realtime) only; push / WhatsApp / email channels are table-configured but wired in M11/M12.
 - **Branch coordinates** intentionally blank in seed; geofence cannot be tested until IT Admin fills them.
-- **Seeded admin password** is a placeholder (`ChangeMeOnFirstLogin!123`); it is forced to change on first login, but confirm the change before go-live.
+- **Seeded admin password** is no longer the placeholder: it was changed at first login (`core.staff.must_change_password` is now `false`). Keep it out of the repo.
