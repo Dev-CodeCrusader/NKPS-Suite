@@ -49,9 +49,10 @@ export function RolesPage() {
     }) => {
       const db = coreDb();
       if (params.existingId) {
+        // Soft-delete so the audit trail and grant history stay intact.
         const { error: err } = await db
           .from('role_permissions')
-          .delete()
+          .update({ deleted_at: new Date().toISOString() })
           .eq('id', params.existingId);
         if (err) throw new Error(err.message);
       } else {

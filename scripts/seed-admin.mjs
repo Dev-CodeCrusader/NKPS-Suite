@@ -142,30 +142,56 @@ async function main() {
   const existingAssignments = await supabaseFetch(
     url,
     serviceKey,
-    `/rest/v1/staff_branch_assignments?select=id,branch_id&staff_id=eq.${staffId}&deleted_at=is.null`,
+    `/rest/v1/staff_branch_assignments?select=id,branch_id,role_id&staff_id=eq.${staffId}&deleted_at=is.null`,
     { headers: { 'Accept-Profile': 'core' } },
   );
 
-  if (existingAssignments.length === 0) {
-    const primaryBranch = branches.find((b) => b.code === 'BBSR') ?? branches[0];
-    await supabaseFetch(url, serviceKey, `/rest/v1/staff_branch_assignments`, {
-      method: 'POST',
-      headers: {
-        'Accept-Profile': 'core',
-        'Content-Profile': 'core',
-        Prefer: 'return=representation',
-      },
-      body: JSON.stringify({
-        staff_id: staffId,
-        branch_id: primaryBranch.id,
-        role_id: superAdminRole.id,
-        designation: 'IT Admin',
-        is_primary: true,
-      }),
-    });
-    console.log(`Assigned super_admin (IT Admin) on branch ${primaryBranch.code}`);
+  const primaryBranch = branches.find((b) => b.code === 'BBSR') ?? branches[0];
+  const hasSuperAdminAssignment = existingAssignments.some(
+    (a) => a.role_id === superAdminRole.id,
+  );
+
+  if (!hasSuperAdminAssignment) {
+    const primaryAssignment = existingAssignments.find(
+      (a) => a.branch_id === primaryBranch.id,
+    );
+
+    if (primaryAssignment) {
+      await supabaseFetch(
+        url,
+        serviceKey,
+        `/rest/v1/staff_branch_assignments?id=eq.${primaryAssignment.id}`,
+        {
+          method: 'PATCH',
+          headers: { 'Accept-Profile': 'core', 'Content-Profile': 'core' },
+          body: JSON.stringify({
+            role_id: superAdminRole.id,
+            designation: 'IT Admin',
+            is_primary: true,
+          }),
+        },
+      );
+      console.log(`Promoted existing assignment to super_admin (IT Admin) on branch ${primaryBranch.code}`);
+    } else {
+      await supabaseFetch(url, serviceKey, `/rest/v1/staff_branch_assignments`, {
+        method: 'POST',
+        headers: {
+          'Accept-Profile': 'core',
+          'Content-Profile': 'core',
+          Prefer: 'return=representation',
+        },
+        body: JSON.stringify({
+          staff_id: staffId,
+          branch_id: primaryBranch.id,
+          role_id: superAdminRole.id,
+          designation: 'IT Admin',
+          is_primary: true,
+        }),
+      });
+      console.log(`Assigned super_admin (IT Admin) on branch ${primaryBranch.code}`);
+    }
   } else {
-    console.log(`Staff already has ${existingAssignments.length} branch assignment(s).`);
+    console.log(`Staff already has ${existingAssignments.length} branch assignment(s), including super_admin.`);
   }
 
   console.log('Seed complete.');

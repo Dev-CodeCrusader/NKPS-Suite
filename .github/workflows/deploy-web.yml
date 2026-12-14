@@ -53,6 +53,7 @@ jobs:
           set ssl:verify-certificate no
           set net:timeout 20
           set net:max-retries 3
+          set ftp:list-options -a
           # Snapshot current live folder for quick rollback
           mkdir -p -f "$BACKUP_DIR"
           mirror --delete --verbose "$REMOTE_DIR" "$BACKUP_DIR" || true

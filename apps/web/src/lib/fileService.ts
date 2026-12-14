@@ -132,6 +132,29 @@ async function getAccessToken(): Promise<string> {
   return data.session.access_token;
 }
 
+/**
+ * Resolves the upload limit from the `max_upload_size_mb` setting so IT Admin
+ * can change it without a redeploy. Falls back to the documented 5 MB default.
+ */
+async function resolveMaxUploadSizeMb(explicit?: number): Promise<number> {
+  if (typeof explicit === 'number' && Number.isFinite(explicit) && explicit > 0) {
+    return explicit;
+  }
+
+  const { data } = await coreDb()
+    .from('settings')
+    .select('value')
+    .eq('key', 'max_upload_size_mb')
+    .is('branch_id', null)
+    .is('deleted_at', null)
+    .maybeSingle();
+
+  const configured = Number(data?.value);
+  return Number.isFinite(configured) && configured > 0
+    ? configured
+    : STORAGE_DEFAULTS.MAX_UPLOAD_SIZE_MB;
+}
+
 async function uploadSingleBlob(params: {
   blob: Blob;
   mime: string;
@@ -248,7 +271,7 @@ export async function uploadFile(
   file: File,
   options: UploadFileOptions,
 ): Promise<UploadFileResult> {
-  const maxMb = options.maxUploadSizeMb ?? STORAGE_DEFAULTS.MAX_UPLOAD_SIZE_MB;
+  const maxMb = await resolveMaxUploadSizeMb(options.maxUploadSizeMb);
   const maxBytes = maxMb * 1024 * 1024;
 
   const prepared = await prepareFileForUpload(file, options.kind);

@@ -4,6 +4,8 @@ import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
+  // Read VITE_* variables from the repo-root .env (same file used by scripts).
+  envDir: '../../',
   plugins: [
     react(),
     tailwindcss(),

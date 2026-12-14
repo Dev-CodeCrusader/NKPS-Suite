@@ -41,16 +41,18 @@ jobs:
 
   rls-live-check:
     runs-on: ubuntu-latest
-    if: ${{ secrets.SUPABASE_DB_URL != '' }}
+    # Job-level `if` cannot read `secrets`; expose the secret through env instead.
+    env:
+      SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Install PostgreSQL client
+        if: env.SUPABASE_DB_URL != ''
         run: sudo apt-get update && sudo apt-get install -y postgresql-client
 
       - name: Verify live schema RLS & run RLS test suite
-        env:
-          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        if: env.SUPABASE_DB_URL != ''
         run: |
           psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f scripts/check-rls.sql
           psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/tests/rls.sql

@@ -6,6 +6,7 @@ import {
   FILE_BUCKETS,
   FILE_UPLOAD_KINDS,
   formatBytes,
+  PERMISSION_KEYS,
   type FileBucket,
   type FileUploadKind,
 } from '@nkps/shared';
@@ -29,8 +30,14 @@ interface FileRow {
 }
 
 export function StoragePage() {
-  const { activeBranchId, branches } = useAuth();
+  const { activeBranchId, branches, can } = useAuth();
   const qc = useQueryClient();
+
+  const canWrite = can(PERMISSION_KEYS.CORE_FILES_WRITE);
+  const canSensitive = can(PERMISSION_KEYS.STUDENTS_SENSITIVE_VIEW);
+  const availableBuckets = FILE_BUCKETS.filter(
+    (b) => b !== 'nkps-sensitive' || canSensitive,
+  );
 
   const [bucket, setBucket] = useState<FileBucket>('nkps-private');
   const [kind, setKind] = useState<FileUploadKind>('photo');
@@ -123,54 +130,60 @@ export function StoragePage() {
 
       <StorageUsageCard />
 
-      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h2 className="text-sm font-semibold text-slate-900">Upload file (compression & dedup)</h2>
-        <div className="mt-3 flex flex-wrap items-center gap-3">
-          <select
-            value={bucket}
-            onChange={(e) => setBucket(e.target.value as FileBucket)}
-            className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
-          >
-            {FILE_BUCKETS.map((b) => (
-              <option key={b} value={b}>
-                {b}
-              </option>
-            ))}
-          </select>
+      {canWrite && (
+        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+          <h2 className="text-sm font-semibold text-slate-900">
+            Upload file (compression & dedup)
+          </h2>
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <select
+              value={bucket}
+              onChange={(e) => setBucket(e.target.value as FileBucket)}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
+            >
+              {availableBuckets.map((b) => (
+                <option key={b} value={b}>
+                  {b}
+                </option>
+              ))}
+            </select>
 
-          <select
-            value={kind}
-            onChange={(e) => setKind(e.target.value as FileUploadKind)}
-            className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
-          >
-            {FILE_UPLOAD_KINDS.map((k) => (
-              <option key={k} value={k}>
-                {k}
-              </option>
-            ))}
-          </select>
+            <select
+              value={kind}
+              onChange={(e) => setKind(e.target.value as FileUploadKind)}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
+            >
+              {FILE_UPLOAD_KINDS.map((k) => (
+                <option key={k} value={k}>
+                  {k}
+                </option>
+              ))}
+            </select>
 
-          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-indigo-900 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-800">
-            <Upload className="h-4 w-4" />
-            <span>{uploading ? 'Uploading…' : 'Choose file'}</span>
-            <input
-              type="file"
-              disabled={uploading}
-              onChange={(e) => void handleFileChange(e)}
-              className="hidden"
-            />
-          </label>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-indigo-900 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-800">
+              <Upload className="h-4 w-4" />
+              <span>{uploading ? 'Uploading…' : 'Choose file'}</span>
+              <input
+                type="file"
+                disabled={uploading}
+                onChange={(e) => void handleFileChange(e)}
+                className="hidden"
+              />
+            </label>
+          </div>
+
+          {statusMsg && (
+            <p className="mt-3 rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+              {statusMsg}
+            </p>
+          )}
+          {errorMsg && (
+            <p className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">
+              {errorMsg}
+            </p>
+          )}
         </div>
-
-        {statusMsg && (
-          <p className="mt-3 rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
-            {statusMsg}
-          </p>
-        )}
-        {errorMsg && (
-          <p className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">{errorMsg}</p>
-        )}
-      </div>
+      )}
 
       <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
         <div className="border-b border-slate-100 px-4 py-3">

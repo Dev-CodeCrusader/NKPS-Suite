@@ -240,7 +240,9 @@ Deno.serve(async (req: Request) => {
       origin,
     );
   } catch (err) {
-    // Roll back auth user so no orphan account remains
+    // Roll back the staff row and auth user so no orphan account remains.
+    // This is a cleanup of a failed creation, not a business-data delete.
+    await adminClient.schema('core').from('staff').delete().eq('user_id', newUserId);
     await adminClient.auth.admin.deleteUser(newUserId);
     const message = err instanceof Error ? err.message : 'Failed to create staff member.';
     return jsonResponse({ error: message }, 400, origin);
