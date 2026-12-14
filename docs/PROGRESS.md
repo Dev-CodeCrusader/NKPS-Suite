@@ -5,7 +5,7 @@ Update this file at the end of every session. Keep it short and factual.
 ## Status
 | Milestone | Status | Last updated | Notes |
 |---|---|---|---|
-| M0 Foundation | not started | | |
+| M0 Foundation | Started | | |
 | M1 Local Agent skeleton | not started | | |
 | M2 Print Service | not started | | |
 | M3 Attendance (web and rules) | not started | | |
