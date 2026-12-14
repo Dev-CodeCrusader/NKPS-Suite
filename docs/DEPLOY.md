@@ -22,14 +22,11 @@ This document covers the free-tier setup for **NKPS All In One Suite** (`suite.n
 
 ## 2. Supabase Project Setup
 
-> **Current project:** `iqofuauuzzuqtjelwhgv` → `https://iqofuauuzzuqtjelwhgv.supabase.co`. The base M0 schema, seeds, SQL functions, and RLS are already applied there. Migrations `0005`/`0006` still need applying (see `docs/PROGRESS.md`), and the first IT Admin still needs seeding.
+> **Current project:** `iqofuauuzzuqtjelwhgv` → `https://iqofuauuzzuqtjelwhgv.supabase.co`. All 7 migrations, the seeds, SQL functions, RLS, the exposed-schema setting, and the `admin-create-user` Edge Function are applied there, and the first IT Admin (`itadmin@nkps.in`) is seeded. Login was verified end-to-end. Only the Dashboard-only auth settings below remain.
 
-1. **Exposed Schemas (Required):**
-   - Open **Supabase Dashboard -> Project Settings -> Data API -> Exposed schemas**.
-   - Add `core` (and future module schemas `attendance, academics, exams, print, messaging, mail, letters`) alongside `public, graphql_public`:
-     ```
-     public, graphql_public, core, attendance, academics, exams, print, messaging, mail, letters
-     ```
+1. **Exposed Schemas (already applied via migration):**
+   - `20261214210545_core_expose_module_schemas.sql` sets `pgrst.db_schemas` to `public, graphql_public, core, attendance, academics, exams, print, messaging, mail, letters` and reloads PostgREST.
+   - Verify in **Supabase Dashboard -> Project Settings -> Data API -> Exposed schemas**; if the platform ever resets it, add the list there.
 2. **Auth & URL Configuration:**
    - Go to **Authentication -> Providers -> Email** and **disable public sign-up** ("Allow new users to sign up" = OFF). Staff are only created by IT Admin via `admin-create-user`.
    - Go to **Authentication -> URL Configuration**:
@@ -92,6 +89,9 @@ Set these in **GitHub Repository -> Settings -> Secrets and variables -> Actions
 - `HOSTINGER_REMOTE_DIR` — `suite.nkps.in` document root: `/home/u738929575/domains/suite.nkps.in/public_html` (this is the default if the secret is unset)
 - `HOSTINGER_BACKUP_DIR` — rollback folder outside the web root: `/home/u738929575/domains/suite.nkps.in/suite_prev` (default if unset; must differ from the remote dir)
 - `SUPABASE_DB_URL` (optional, enables live DB RLS check in CI)
+
+### Direct upload without GitHub secrets
+`pnpm build && pnpm deploy:ftp` uploads `apps/web/dist` from your machine using `scripts/deploy-ftp.mjs`. It reads `HOSTINGER_FTP_HOST`, `HOSTINGER_FTP_PORT`, `HOSTINGER_FTP_PROTOCOL`, `HOSTINGER_FTP_USER`, `HOSTINGER_FTP_PASSWORD`, and `HOSTINGER_REMOTE_DIR` from `.env`, creates directories as needed, and only uploads (never deletes). Useful for the first deploy before the CI secrets exist.
 
 ### Rollback Procedure
 Before uploading a new build, `deploy-web.yml` mirrors the current live directory into `HOSTINGER_BACKUP_DIR`. To roll back immediately via Hostinger File Manager or FTP/SFTP, copy the contents of `suite_prev` back into `suite`.

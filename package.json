@@ -12,7 +12,8 @@
     "format:check": "prettier --check .",
     "typecheck": "pnpm -r --if-present typecheck",
     "test": "pnpm -r --if-present test",
-    "seed:admin": "node scripts/seed-admin.mjs"
+    "seed:admin": "node scripts/seed-admin.mjs",
+    "deploy:ftp": "node scripts/deploy-ftp.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.17.0",
