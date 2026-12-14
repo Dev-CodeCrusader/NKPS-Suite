@@ -47,8 +47,8 @@ jobs:
           FTP_USER: ${{ secrets.HOSTINGER_SFTP_USER }}
           FTP_PASS: ${{ secrets.HOSTINGER_SFTP_PASSWORD }}
           FTP_PROTOCOL: ${{ secrets.HOSTINGER_FTP_PROTOCOL || 'ftp' }}
-          REMOTE_DIR: ${{ secrets.HOSTINGER_REMOTE_DIR }}
-          BACKUP_DIR: ${{ secrets.HOSTINGER_BACKUP_DIR }}
+          REMOTE_DIR: ${{ secrets.HOSTINGER_REMOTE_DIR || '/home/u738929575/domains/suite.nkps.in/public_html' }}
+          BACKUP_DIR: ${{ secrets.HOSTINGER_BACKUP_DIR || '/home/u738929575/domains/suite.nkps.in/suite_prev' }}
         run: |
           if [ -z "$REMOTE_DIR" ] || [ -z "$BACKUP_DIR" ]; then
             echo "HOSTINGER_REMOTE_DIR and HOSTINGER_BACKUP_DIR must be set"; exit 1

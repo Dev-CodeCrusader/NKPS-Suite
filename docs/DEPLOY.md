@@ -7,7 +7,7 @@ This document covers the free-tier setup for **NKPS All In One Suite** (`suite.n
 ## 1. Hostinger hPanel Setup (`suite.nkps.in`)
 
 1. Sign in to **Hostinger hPanel** for `nkps.in`.
-2. Go to **Domains -> Subdomains** and create the subdomain `suite` (document root e.g. `domains/nkps.in/public_html/suite`). Note the exact document root — it becomes `HOSTINGER_REMOTE_DIR`.
+2. **Subdomain is already created:** `suite.nkps.in` exists as an independent website with document root `/home/u738929575/domains/suite.nkps.in/public_html` (this is `HOSTINGER_REMOTE_DIR`).
 3. Go to **Security -> SSL** and enable an SSL certificate for `suite.nkps.in` and turn on **Force HTTPS**.
 4. **FTP account for GitHub Actions:** Open **Files -> FTP Accounts** and create a dedicated account scoped to the `suite` document root. Note the host (`ftp.nkps.in` or the server IP), username, password, and port (`21`). These fill the `HOSTINGER_SFTP_*` secrets. Choose a sibling folder for `HOSTINGER_BACKUP_DIR` (e.g. `.../suite_prev`).
 5. **Email DNS safety:** Do **not** alter existing `MX`, `SPF`, or `DKIM` DNS records on `nkps.in` so Hostinger mailboxes continue delivering reliably.
@@ -89,8 +89,8 @@ Set these in **GitHub Repository -> Settings -> Secrets and variables -> Actions
 - `HOSTINGER_FTP_PROTOCOL` (optional: `ftp` (default) on port 21, `ftps` for encrypted FTP on 21, or `sftp` on port 65002)
 - `HOSTINGER_SFTP_USER`
 - `HOSTINGER_SFTP_PASSWORD`
-- `HOSTINGER_REMOTE_DIR` (document root of the `suite` subdomain, e.g. `/public_html/suite` or `/domains/nkps.in/public_html/suite`)
-- `HOSTINGER_BACKUP_DIR` (e.g. `/public_html/suite_prev`; must differ from the remote dir)
+- `HOSTINGER_REMOTE_DIR` — `suite.nkps.in` document root: `/home/u738929575/domains/suite.nkps.in/public_html` (this is the default if the secret is unset)
+- `HOSTINGER_BACKUP_DIR` — rollback folder outside the web root: `/home/u738929575/domains/suite.nkps.in/suite_prev` (default if unset; must differ from the remote dir)
 - `SUPABASE_DB_URL` (optional, enables live DB RLS check in CI)
 
 ### Rollback Procedure
