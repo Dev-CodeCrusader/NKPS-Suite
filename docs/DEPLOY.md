@@ -26,7 +26,7 @@ This document covers the free-tier setup for **NKPS All In One Suite** (`suite.n
 
 ## 2. Supabase Project Setup
 
-> **Current project:** `iqofuauuzzuqtjelwhgv` → `https://iqofuauuzzuqtjelwhgv.supabase.co`. All 7 migrations, the seeds, SQL functions, RLS, the exposed-schema setting, and the `admin-create-user` Edge Function are applied there, and the first IT Admin (`itadmin@nkps.in`) is seeded. Login was verified end-to-end. Only the Dashboard-only auth settings below remain.
+> **Current project:** `iqofuauuzzuqtjelwhgv` → `https://iqofuauuzzuqtjelwhgv.supabase.co`. All 7 migrations, the seeds, SQL functions, RLS, the exposed-schema setting, and the `admin-create-user` Edge Function are applied there, and the first IT Admin (`lalatendu.nanda@nkps.in`) is seeded. Login was verified end-to-end. Only the Dashboard-only auth settings below remain.
 
 1. **Exposed Schemas (already applied via migration):**
    - `20261214210545_core_expose_module_schemas.sql` sets `pgrst.db_schemas` to `public, graphql_public, core, attendance, academics, exams, print, messaging, mail, letters` and reloads PostgREST.
