@@ -10,6 +10,10 @@
   RewriteCond %{REQUEST_FILENAME} -d
   RewriteRule ^ - [L]
 
+  # A missing hashed asset must 404, not fall through to the app shell
+  # (otherwise a stale chunk returns HTML with a 200 and a confusing MIME error).
+  RewriteRule ^assets/ - [L]
+
   # Send all SPA routes to index.html
   RewriteRule ^ index.html [L]
 </IfModule>
