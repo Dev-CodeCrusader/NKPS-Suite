@@ -7,19 +7,22 @@ This document covers the free-tier setup for **NKPS All In One Suite** (`suite.n
 ## 1. Hostinger hPanel Setup (`suite.nkps.in`)
 
 1. Sign in to **Hostinger hPanel** for `nkps.in`.
-2. Go to **Domains -> Subdomains** and create the subdomain `suite` (document root e.g. `domains/nkps.in/public_html/suite`).
+2. Go to **Domains -> Subdomains** and create the subdomain `suite` (document root e.g. `domains/nkps.in/public_html/suite`). Note the exact document root — it becomes `HOSTINGER_REMOTE_DIR`.
 3. Go to **Security -> SSL** and enable an SSL certificate for `suite.nkps.in` and turn on **Force HTTPS**.
-4. **Email DNS safety:** Do **not** alter existing `MX`, `SPF`, or `DKIM` DNS records on `nkps.in` so Hostinger mailboxes continue delivering reliably.
-5. **SPA routing & caching:** The build output (`apps/web/dist/.htaccess`) is uploaded automatically and:
+4. **FTP account for GitHub Actions:** Open **Files -> FTP Accounts** and create a dedicated account scoped to the `suite` document root. Note the host (`ftp.nkps.in` or the server IP), username, password, and port (`21`). These fill the `HOSTINGER_SFTP_*` secrets. Choose a sibling folder for `HOSTINGER_BACKUP_DIR` (e.g. `.../suite_prev`).
+5. **Email DNS safety:** Do **not** alter existing `MX`, `SPF`, or `DKIM` DNS records on `nkps.in` so Hostinger mailboxes continue delivering reliably.
+6. **SPA routing & caching:** The build output (`apps/web/dist/.htaccess`) is uploaded automatically and:
    - Forces HTTPS.
    - Rewrites deep links (such as `/admin/staff`, `/exams`) to `index.html`.
    - Sets `no-cache` on `index.html`, `sw.js`, `registerSW.js`, and `manifest.webmanifest`.
    - Sets long-term immutable caching on `/assets/*`.
-6. **System mailbox for Supabase Auth:** In **Emails -> Email Accounts**, create a dedicated system mailbox such as `noreply@nkps.in` and note its SMTP settings (typically `smtp.hostinger.com`, port `465` SSL or `587` STARTTLS).
+7. **System mailbox for Supabase Auth:** In **Emails -> Email Accounts**, create a dedicated system mailbox such as `noreply@nkps.in` and note its SMTP settings (typically `smtp.hostinger.com`, port `465` SSL or `587` STARTTLS).
 
 ---
 
 ## 2. Supabase Project Setup
+
+> **Current project:** `iqofuauuzzuqtjelwhgv` → `https://iqofuauuzzuqtjelwhgv.supabase.co`. The base M0 schema, seeds, SQL functions, and RLS are already applied there. Migrations `0005`/`0006` still need applying (see `docs/PROGRESS.md`), and the first IT Admin still needs seeding.
 
 1. **Exposed Schemas (Required):**
    - Open **Supabase Dashboard -> Project Settings -> Data API -> Exposed schemas**.
@@ -82,11 +85,12 @@ Set these in **GitHub Repository -> Settings -> Secrets and variables -> Actions
 - `VITE_SUPABASE_ANON_KEY`
 - `VITE_FILE_WORKER_URL`
 - `HOSTINGER_SFTP_HOST`
-- `HOSTINGER_SFTP_PORT` (e.g. `21` for Hostinger FTPS or `65002` for Hostinger SSH/SFTP)
+- `HOSTINGER_SFTP_PORT` (e.g. `21` for Hostinger FTP/FTPS, or `65002` for Hostinger SSH/SFTP)
+- `HOSTINGER_FTP_PROTOCOL` (optional: `ftp` (default) on port 21, `ftps` for encrypted FTP on 21, or `sftp` on port 65002)
 - `HOSTINGER_SFTP_USER`
 - `HOSTINGER_SFTP_PASSWORD`
-- `HOSTINGER_REMOTE_DIR` (e.g. `/public_html/suite`)
-- `HOSTINGER_BACKUP_DIR` (e.g. `/public_html/suite_prev`)
+- `HOSTINGER_REMOTE_DIR` (document root of the `suite` subdomain, e.g. `/public_html/suite` or `/domains/nkps.in/public_html/suite`)
+- `HOSTINGER_BACKUP_DIR` (e.g. `/public_html/suite_prev`; must differ from the remote dir)
 - `SUPABASE_DB_URL` (optional, enables live DB RLS check in CI)
 
 ### Rollback Procedure
