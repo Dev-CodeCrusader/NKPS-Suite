@@ -1,0 +1,18 @@
+project_id = "nkps-suite"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "graphql_public", "core", "attendance", "academics", "exams", "print", "messaging", "mail", "letters"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[db]
+port = 54322
+major_version = 17
+
+[auth]
+enabled = true
+site_url = "https://suite.nkps.in"
+additional_redirect_urls = ["https://suite.nkps.in", "http://localhost:5173"]
+enable_signup = false

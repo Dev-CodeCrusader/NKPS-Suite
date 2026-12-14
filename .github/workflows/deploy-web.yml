@@ -1,0 +1,62 @@
+name: Deploy Web to suite.nkps.in
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/web/**'
+      - 'packages/shared/**'
+      - '.github/workflows/deploy-web.yml'
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    if: ${{ vars.HOSTINGER_DEPLOY_ENABLED == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.12.1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build web app
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_FILE_WORKER_URL: ${{ secrets.VITE_FILE_WORKER_URL }}
+        run: |
+          pnpm --filter @nkps/shared build
+          pnpm --filter @nkps/web build
+
+      - name: Install lftp
+        run: sudo apt-get update && sudo apt-get install -y lftp
+
+      - name: Upload build to Hostinger with rollback backup
+        env:
+          FTP_HOST: ${{ secrets.HOSTINGER_SFTP_HOST }}
+          FTP_PORT: ${{ secrets.HOSTINGER_SFTP_PORT || '21' }}
+          FTP_USER: ${{ secrets.HOSTINGER_SFTP_USER }}
+          FTP_PASS: ${{ secrets.HOSTINGER_SFTP_PASSWORD }}
+          REMOTE_DIR: ${{ secrets.HOSTINGER_REMOTE_DIR }}
+          BACKUP_DIR: ${{ secrets.HOSTINGER_BACKUP_DIR }}
+        run: |
+          lftp -u "$FTP_USER","$FTP_PASS" -p "$FTP_PORT" "$FTP_HOST" <<EOF
+          set ssl:verify-certificate no
+          set net:timeout 20
+          set net:max-retries 3
+          # Snapshot current live folder for quick rollback
+          mkdir -p -f "$BACKUP_DIR"
+          mirror --delete --verbose "$REMOTE_DIR" "$BACKUP_DIR" || true
+          # Upload fresh dist/ (includes .htaccess)
+          mirror -R --delete --verbose apps/web/dist "$REMOTE_DIR"
+          bye
+          EOF

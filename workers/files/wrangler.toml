@@ -1,0 +1,19 @@
+name = "nkps-files"
+main = "src/index.ts"
+compatibility_date = "2026-12-15"
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
+
+[vars]
+ALLOWED_ORIGINS = "https://suite.nkps.in,http://localhost:5173"
+SUPABASE_URL = "https://iqofuauuzzuqtjelwhgv.supabase.co"
+
+# Secrets configured via `wrangler secret put`:
+# - SUPABASE_ANON_KEY
+# - R2_ACCOUNT_ID
+# - R2_ACCESS_KEY_ID
+# - R2_SECRET_ACCESS_KEY
