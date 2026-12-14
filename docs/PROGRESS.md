@@ -65,6 +65,15 @@ Update this file at the end of every session. Keep it short and factual.
 - **End-to-end checks (real HTTP against the live project):** password grant returns 200 + JWT; `core.branches`, `core.staff` and `core.modules` read successfully with that JWT; `is_super_admin()` → `true`; `has_permission('core.staff.read')` → `true`. `admin-create-user` was called with the IT Admin JWT and returned `201` (correct CORS origin, staff row + assignment + audit written), then a teacher-scoped login saw **only** `BBSR` and only its own staff row (`is_super_admin` → `false`), proving branch RLS live. The smoke-test user was then removed; the project is back to 1 auth user / 1 staff / 1 assignment.
 - **Remaining Dashboard-only settings** (no SQL equivalent): Authentication → Site URL / redirect URLs, disable new sign-ups, custom SMTP.
 
+## Cloudflare R2 & files Worker (verified 2026-12-15)
+
+- **Account:** `3a337f5986b7da67f62c5b74c7b1f08c` (`nandalalatendu9@gmail.com`), workers.dev subdomain `nkps-suite`.
+- **Buckets:** `nkps-private` and `nkps-sensitive` created with `wrangler r2 bucket create`; both private, no public access.
+- **Worker:** `nkps-files` deployed (version `7e2ffa3d-9afa-49d6-96d3-b6ee0708d323`) → `https://nkps-files.nkps-suite.workers.dev`. `/health` returns `{"ok":true}`; an `OPTIONS` preflight from `https://suite.nkps.in` returns `204` with the correct `Access-Control-Allow-Origin`.
+- **Secrets set:** `SUPABASE_ANON_KEY`. `SUPABASE_URL` and `ALLOWED_ORIGINS` come from `wrangler.toml`.
+- **Outstanding:** `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY`. Creating an R2 S3 token is dashboard-only — wrangler's OAuth scope cannot mint API tokens (`GET /user/tokens/permission_groups` → `403`). Until both are set, `/upload-url` and `/download-url/:id` fail; `/health` is unaffected.
+- **Fix applied:** `compatibility_date` moved `2026-12-15` → `2026-12-01`. Cloudflare rejects a date ahead of UTC "today" (`Can't set compatibility date in the future`) — the dev clock is IST, so 2026-12-15 local was still 2026-12-14 UTC.
+
 ## Decisions
 - 2026-12-15 · M0 · **`users` is represented by `staff`.** Supabase Auth owns credentials (`auth.users`); `core.staff.user_id` links to it. No separate app-level users table; RLS helpers resolve `auth.uid() → staff`. Reason: single source of identity, avoids drift.
 - 2026-12-15 · M0 · **One schema per module** (`attendance`, `academics`, …) with a shared `core`. Reason: module isolation; later milestones add tables without touching core.
@@ -112,7 +121,7 @@ Sign in at `https://suite.nkps.in` with the seeded IT Admin (`lalatendu.nanda@nk
 ## Known issues / pending
 - **Hosting not yet live**: `apps/web/dist` is built against the live project, but nothing has been uploaded. Chosen path: **SFTP** — add `HOSTINGER_SFTP_HOST/_USER/_PASSWORD` + `VITE_SUPABASE_URL/_ANON_KEY`, set the `HOSTINGER_DEPLOY_ENABLED=true` variable, then run `deploy-web.yml` (defaults: protocol `sftp`, port `65002`, remote dir `/home/u738929575/domains/suite.nkps.in/public_html`). Acceptance items needing the deployed URL (deep-link refresh, PWA install, realtime bell) are pending.
 - **Dashboard-only auth settings outstanding**: Site URL / redirect URLs (`https://suite.nkps.in`, `http://localhost:5173/**`), disable new sign-ups, custom SMTP. Nothing in SQL can set these.
-- **File worker not deployed**: Cloudflare R2 buckets and `workers/files` do not exist yet (`VITE_FILE_WORKER_URL` unset, `R2_*` unset), so upload/download is the one inert feature. Step-by-step in `docs/DEPLOY.md` §3.
+- **File worker deployed, R2 keys pending**: `nkps-files` is live at `https://nkps-files.nkps-suite.workers.dev` with `/health` green, but `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` are not set yet (dashboard-only step), so upload/download still fails.
 - **`rls-live-check` CI job** is skipped until the `SUPABASE_DB_URL` secret is set; it then runs the full `supabase/tests/rls.sql` against the live DB.
 - **Sensitive-view audit**: `core.log_view()` exists but UI screens that must call it arrive with the Students module (M5).
 - **Notification delivery** is in-app (Realtime) only; push / WhatsApp / email channels are table-configured but wired in M11/M12.

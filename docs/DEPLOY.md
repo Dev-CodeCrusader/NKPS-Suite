@@ -81,13 +81,14 @@ Free-tier notes: R2 includes **10 GB storage** and no egress fees; the Worker ru
    npx wrangler secret put R2_SECRET_ACCESS_KEY   # step 3
    ```
    `SUPABASE_URL` and `ALLOWED_ORIGINS` are already set in `wrangler.toml`, so no action needed.
-6. **Deploy and smoke-test**:
+6. **Deploy and smoke-test** — already done for this project (`nkps-files`, version `7e2ffa3d`):
    ```bash
-   npx wrangler deploy
-   curl https://nkps-files.<your-subdomain>.workers.dev/health
+   pnpm --filter @nkps/files-worker exec wrangler deploy
+   curl https://nkps-files.nkps-suite.workers.dev/health   # -> {"ok":true}
    ```
-   `/health` should return `ok`. The deploy prints the exact `workers.dev` URL.
-7. **Point the web app at it** — add the GitHub secret `VITE_FILE_WORKER_URL` = that URL, then re-run *Deploy Web*. Uploads/downloads stay disabled (buttons error out) until this is set.
+   The deployed URL is **`https://nkps-files.nkps-suite.workers.dev`**.
+   Gotcha that cost a deploy: `compatibility_date` must not be in the *future* in UTC. `2026-12-15` was rejected at 21:28 UTC on 2026-12-14 ("Can't set compatibility date in the future"), so `wrangler.toml` now uses `2026-12-01`.
+7. **Point the web app at it** — the GitHub secret `VITE_FILE_WORKER_URL` = `https://nkps-files.nkps-suite.workers.dev`, then re-run *Deploy Web*. Uploads/downloads stay disabled (buttons error out) until this is set.
 
 Signing flow to expect: the app hashes the file (SHA-256), asks `POST /upload-url` → Worker calls `core.authorize_file` with your JWT → presigned PUT to R2 (60–120 s) → `POST /confirm-upload` writes the real size. Downloads go through `GET /download-url/:fileId`, so `nkps-sensitive` stays gated by `students.sensitive.view`.
 
@@ -109,7 +110,7 @@ Set these in **GitHub Repository -> Settings -> Secrets and variables -> Actions
 |---|---|---|
 | `VITE_SUPABASE_URL` | `https://iqofuauuzzuqtjelwhgv.supabase.co` | yes |
 | `VITE_SUPABASE_ANON_KEY` | `sb_publishable_svdbHE13ZSlSYiPv5384hQ_jsQPz-iO` | yes |
-| `VITE_FILE_WORKER_URL` | `https://nkps-files.<subdomain>.workers.dev` (from section 3) | only for uploads |
+| `VITE_FILE_WORKER_URL` | `https://nkps-files.nkps-suite.workers.dev` | strongly recommended |
 | `HOSTINGER_SFTP_HOST` | SFTP host from hPanel (server IP or `sftp.nkps.in`) | yes |
 | `HOSTINGER_SFTP_PORT` | `65002` for SFTP (defaults to 65002 when protocol is `sftp`) | optional |
 | `HOSTINGER_FTP_PROTOCOL` | `sftp` (default) | optional |
