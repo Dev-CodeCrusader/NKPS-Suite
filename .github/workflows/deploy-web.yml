@@ -43,22 +43,28 @@ jobs:
       - name: Upload build to Hostinger with rollback backup
         env:
           FTP_HOST: ${{ secrets.HOSTINGER_SFTP_HOST }}
-          FTP_PORT: ${{ secrets.HOSTINGER_SFTP_PORT || '21' }}
+          FTP_PORT_RAW: ${{ secrets.HOSTINGER_SFTP_PORT }}
           FTP_USER: ${{ secrets.HOSTINGER_SFTP_USER }}
           FTP_PASS: ${{ secrets.HOSTINGER_SFTP_PASSWORD }}
-          FTP_PROTOCOL: ${{ secrets.HOSTINGER_FTP_PROTOCOL || 'ftp' }}
+          FTP_PROTOCOL: ${{ secrets.HOSTINGER_FTP_PROTOCOL || 'sftp' }}
           REMOTE_DIR: ${{ secrets.HOSTINGER_REMOTE_DIR || '/home/u738929575/domains/suite.nkps.in/public_html' }}
           BACKUP_DIR: ${{ secrets.HOSTINGER_BACKUP_DIR || '/home/u738929575/domains/suite.nkps.in/suite_prev' }}
         run: |
+          if [ -z "$FTP_HOST" ] || [ -z "$FTP_USER" ] || [ -z "$FTP_PASS" ]; then
+            echo "::error::HOSTINGER_SFTP_HOST, HOSTINGER_SFTP_USER and HOSTINGER_SFTP_PASSWORD must be set"; exit 1
+          fi
           if [ -z "$REMOTE_DIR" ] || [ -z "$BACKUP_DIR" ]; then
-            echo "HOSTINGER_REMOTE_DIR and HOSTINGER_BACKUP_DIR must be set"; exit 1
+            echo "::error::HOSTINGER_REMOTE_DIR and HOSTINGER_BACKUP_DIR must be set"; exit 1
           fi
 
+          # Protocol-aware default port: SFTP is 65002 on Hostinger, FTP/FTPS is 21.
           case "$FTP_PROTOCOL" in
-            sftp) URL="sftp://$FTP_HOST:$FTP_PORT" ;;
-            ftps) URL="ftp://$FTP_HOST:$FTP_PORT"; SSL_OPTS="set ftp:ssl-force true" ;;
-            *)    URL="ftp://$FTP_HOST:$FTP_PORT"; SSL_OPTS="" ;;
+            sftp) URL="sftp://$FTP_HOST:${FTP_PORT_RAW:-65002}" ;;
+            ftps) URL="ftp://$FTP_HOST:${FTP_PORT_RAW:-21}"; SSL_OPTS="set ftp:ssl-force true" ;;
+            *)    URL="ftp://$FTP_HOST:${FTP_PORT_RAW:-21}"; SSL_OPTS="" ;;
           esac
+
+          echo "Uploading $GITHUB_SHA to $URL -> $REMOTE_DIR (protocol: $FTP_PROTOCOL)"
 
           lftp -u "$FTP_USER","$FTP_PASS" "$URL" <<EOF
           set ssl:verify-certificate no

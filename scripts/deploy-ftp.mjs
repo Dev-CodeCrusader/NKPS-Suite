@@ -60,6 +60,12 @@ function main() {
   const remoteDir = requireEnv('HOSTINGER_REMOTE_DIR').replace(/\/+$/, '');
   const port = process.env.HOSTINGER_FTP_PORT?.trim() || '21';
   const protocol = (process.env.HOSTINGER_FTP_PROTOCOL?.trim() || 'ftp').toLowerCase();
+  if (protocol === 'sftp') {
+    throw new Error(
+      'This script supports FTP/FTPS only (curl has no SFTP support). ' +
+        'For SFTP use the GitHub Actions workflow, which mirrors the build with lftp.',
+    );
+  }
   const sslArgs = protocol === 'ftps' ? ['--ssl-reqd'] : [];
 
   const files = walk(LOCAL_DIST);
