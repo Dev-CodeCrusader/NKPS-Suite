@@ -4,7 +4,6 @@ import {
   ALL_BRANCHES_ID,
   formatRoleName,
   hasEffectivePermission,
-  isGlobalBranchRole,
   type BranchSummary,
   type EffectivePermissionContext,
   type UserPermissionGrant,
@@ -173,6 +172,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return r?.key === 'super_admin';
       });
 
+      const isChairman = activeAssignments.some((a) => {
+        const r = Array.isArray(a.role) ? (a.role[0] as RoleRecord | undefined) : a.role;
+        return r?.key === 'chairman';
+      });
+
       const userGrants: UserPermissionGrant[] = (userPermsRes.data ?? []).flatMap((up) => {
         const permObj = Array.isArray(up.permission) ? up.permission[0] : up.permission;
         const permissionKey = (permObj as { key?: string } | null)?.key;
@@ -187,7 +191,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         ];
       });
 
-      setPermCtx({ isSuperAdmin, rolePermissionsByBranch, userGrants });
+      setPermCtx({ isSuperAdmin, isChairman, rolePermissionsByBranch, userGrants });
 
       const modMap: Record<string, string[]> = {};
       for (const bm of branchModulesRes.data ?? []) {
@@ -201,10 +205,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setEnabledModulesByBranch(modMap);
 
       // Reconcile active branch selection
-      const allowAll = activeAssignments.some((a) => {
-        const r = Array.isArray(a.role) ? (a.role[0] as RoleRecord | undefined) : a.role;
-        return isGlobalBranchRole(r?.key);
-      });
+      const allowAll = isSuperAdmin || isChairman;
       const stored = localStorage.getItem(ACTIVE_BRANCH_STORAGE_KEY) ?? '';
       const validIds = new Set(accessibleBranches.map((b) => b.id));
       if (stored === ALL_BRANCHES_ID && allowAll) {

@@ -74,6 +74,24 @@ describe('@nkps/shared', () => {
     );
   });
 
+  it('lets a chairman use read permissions across all branches', () => {
+    const chairmanCtx = {
+      isSuperAdmin: false,
+      isChairman: true,
+      rolePermissionsByBranch: {
+        'branch-a': [PERMISSION_KEYS.ATTENDANCE_BRANCH_READ, PERMISSION_KEYS.CORE_STAFF_READ],
+      },
+      userGrants: [],
+    };
+
+    expect(
+      hasEffectivePermission(chairmanCtx, PERMISSION_KEYS.ATTENDANCE_BRANCH_READ, 'branch-b'),
+    ).toBe(true);
+    expect(
+      hasEffectivePermission(chairmanCtx, PERMISSION_KEYS.CORE_STAFF_WRITE, 'branch-b'),
+    ).toBe(false);
+  });
+
   it('computes storage alerts and signed URL TTL bounds', () => {
     expect(getStorageAlertLevel(100, 1000).level).toBe('ok');
     expect(getStorageAlertLevel(700, 1000).level).toBe('warning');

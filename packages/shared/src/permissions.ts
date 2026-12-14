@@ -71,6 +71,8 @@ export interface UserPermissionGrant {
 
 export interface EffectivePermissionContext {
   isSuperAdmin: boolean;
+  /** Chairmen apply their role permissions across all branches (read-focused). */
+  isChairman?: boolean;
   rolePermissionsByBranch: Record<string, string[]>;
   userGrants: UserPermissionGrant[];
   now?: Date;
@@ -102,6 +104,14 @@ export function hasEffectivePermission(
   }
   if (activeGrants.some((g) => g.granted)) {
     return true;
+  }
+
+  // Chairmen see across all branches, so their role permissions are not
+  // limited to the branch recorded on their assignment.
+  if (ctx.isChairman) {
+    return Object.values(ctx.rolePermissionsByBranch).some((keys) =>
+      keys.includes(permissionKey),
+    );
   }
 
   if (branchId !== null) {

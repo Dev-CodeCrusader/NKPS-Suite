@@ -120,6 +120,16 @@ BEGIN
   END;
   ASSERT v_blocked, 'Teacher A must NOT write to Branch B';
 
+  -- Teacher A cannot upload into the sensitive bucket without students.sensitive.view
+  v_blocked := false;
+  BEGIN
+    INSERT INTO core.files (r2_key, bucket, size_bytes, original_size_bytes, sha256, mime, owner_id, branch_id)
+    VALUES ('test/unauthorized-sensitive.jpg', 'nkps-sensitive', 100, 100, repeat('d', 64), 'image/jpeg', v_staff_teacher_a, v_bbsr_id);
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_blocked := true;
+  END;
+  ASSERT v_blocked, 'Teacher A must NOT upload to the sensitive bucket without students.sensitive.view';
+
   -- Teacher A cannot authorize download of sensitive file without students.sensitive.view
   SELECT core.authorize_file(v_file_a_sensitive, 'download') INTO v_auth_res;
   ASSERT (v_auth_res ->> 'allowed')::boolean = false, 'Teacher A without students.sensitive.view must be denied sensitive download';
@@ -142,6 +152,10 @@ BEGIN
 
   SELECT count(*) INTO v_count FROM core.branches;
   ASSERT v_count = 2, format('Chairman must see 2 branches, saw %s', v_count);
+
+  -- Chairman role permissions (read-focused) apply across all branches
+  ASSERT core.has_permission('attendance.branch.read', v_dasp_id), 'Chairman read permission must apply to Branch B';
+  ASSERT NOT core.has_permission('core.staff.write', v_dasp_id), 'Chairman must not gain write permissions';
 
   v_blocked := false;
   BEGIN
@@ -175,6 +189,13 @@ BEGIN
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_uid_teacher_a, 'role', 'authenticated')::text, true);
   SELECT core.authorize_file(v_file_a_sensitive, 'download') INTO v_auth_res;
   ASSERT (v_auth_res ->> 'allowed')::boolean = true, 'Teacher A with active grant must be allowed sensitive download';
+
+  -- With the grant, Teacher A may now upload into the sensitive bucket in their branch
+  INSERT INTO core.files (r2_key, bucket, size_bytes, original_size_bytes, sha256, mime, owner_id, branch_id)
+  VALUES ('test/authorized-sensitive.jpg', 'nkps-sensitive', 100, 100, repeat('e', 64), 'image/jpeg', v_staff_teacher_a, v_bbsr_id);
+
+  SELECT count(*) INTO v_count FROM core.files WHERE r2_key = 'test/authorized-sensitive.jpg';
+  ASSERT v_count = 1, 'Teacher A with students.sensitive.view must be able to upload to the sensitive bucket';
 
   RESET ROLE;
   RAISE NOTICE 'ALL RLS TESTS PASSED';
