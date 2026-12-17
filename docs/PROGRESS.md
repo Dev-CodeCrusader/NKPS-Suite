@@ -5,7 +5,7 @@ Update this file at the end of every session. Keep it short and factual.
 ## Status
 | Milestone | Status | Last updated | Notes |
 |---|---|---|---|
-| M0 Foundation | Live backend complete; hosting upload pending | 2026-12-15 | Local gates green. Live Supabase `iqofuauuzzuqtjelwhgv` is fully migrated, module schemas are exposed to the Data API, `admin-create-user` is deployed, and the first IT Admin exists (login verified end-to-end). Only the Hostinger upload is outstanding. |
+| M0 Foundation | Live backend complete; hosting upload complete | 2026-12-15 | Local gates green. Live Supabase `iqofuauuzzuqtjelwhgv` is fully migrated, module schemas are exposed to the Data API, `admin-create-user` is deployed, and the first IT Admin exists (login verified end-to-end). Hostinger deployment is successful |
 | M1 Local Agent skeleton | not started | | |
 | M2 Print Service | not started | | |
 | M3 Attendance (web and rules) | not started | | |
