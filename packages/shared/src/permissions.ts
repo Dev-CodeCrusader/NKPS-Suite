@@ -43,6 +43,7 @@ export const PERMISSION_KEYS = {
   PRINT_JOB_CREATE: 'print.job.create',
   PRINT_JOB_READ: 'print.job.read',
   PRINT_MANAGE: 'print.manage',
+  PRINT_COLOUR_USE: 'print.colour.use',
 
   // Messaging (WhatsApp)
   MESSAGING_TEMPLATE_READ: 'messaging.template.read',

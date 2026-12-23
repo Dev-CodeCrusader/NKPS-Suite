@@ -1,0 +1,26 @@
+{
+  "name": "@nkps/agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "NKPS Suite Local Print Agent (Windows service)",
+  "bin": {
+    "nkps-agent": "./dist/index.cjs"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@nkps/shared": "workspace:*",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/ws": "^8.5.13",
+    "esbuild": "^0.24.2",
+    "typescript": "^5.7.2",
+    "vitest": "^3.0.4"
+  }
+}

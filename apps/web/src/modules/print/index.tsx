@@ -1,7 +1,10 @@
 import { Printer } from 'lucide-react';
 import { PERMISSION_KEYS } from '@nkps/shared';
 import type { AppModule } from '../types';
-import { ModulePlaceholderPage } from '../ModulePlaceholderPage';
+import { AgentsPage } from './AgentsPage';
+import { PrintersPage } from './PrintersPage';
+import { PrintQueuePage } from './PrintQueuePage';
+import { UploadAndPrintPage } from './UploadAndPrintPage';
 
 export const printModule: AppModule = {
   key: 'print',
@@ -14,21 +17,42 @@ export const printModule: AppModule = {
   ],
   menu: [
     {
-      label: 'Print Service',
+      label: 'Upload & Print',
       path: '/modules/print',
+      requiredPermission: PERMISSION_KEYS.PRINT_JOB_CREATE,
+    },
+    {
+      label: 'Print Queue',
+      path: '/modules/print/queue',
       requiredPermission: PERMISSION_KEYS.PRINT_JOB_READ,
+    },
+    {
+      label: 'Printers',
+      path: '/modules/print/printers',
+      requiredPermission: PERMISSION_KEYS.PRINT_MANAGE,
+    },
+    {
+      label: 'Local Agents',
+      path: '/modules/print/agents',
+      requiredPermission: PERMISSION_KEYS.PRINT_MANAGE,
     },
   ],
   routes: [
     {
       path: '/modules/print',
-      element: (
-        <ModulePlaceholderPage
-          title="Print Service"
-          milestone="M2"
-          description="Printer discovery, Local Agent status, standalone Upload & Print, and shared print queue will plug into this module."
-        />
-      ),
+      element: <UploadAndPrintPage />,
+    },
+    {
+      path: '/modules/print/queue',
+      element: <PrintQueuePage />,
+    },
+    {
+      path: '/modules/print/printers',
+      element: <PrintersPage />,
+    },
+    {
+      path: '/modules/print/agents',
+      element: <AgentsPage />,
     },
   ],
 };

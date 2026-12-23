@@ -8,6 +8,8 @@ export interface Env {
   R2_ACCOUNT_ID: string;
   R2_ACCESS_KEY_ID: string;
   R2_SECRET_ACCESS_KEY: string;
+  AGENT_RELEASE_BUCKET?: string;
+  AGENT_RELEASE_PREFIX?: string;
 }
 
 interface AuthorizeResponse {
@@ -104,6 +106,78 @@ async function callCoreRpc(
   });
 }
 
+function releaseConfig(env: Env): { bucket: string; prefix: string } {
+  const bucket = env.AGENT_RELEASE_BUCKET?.trim() || 'nkps-private';
+  const prefix = (env.AGENT_RELEASE_PREFIX?.trim() || 'releases/agent').replace(/^\/+|\/+$/g, '');
+  return { bucket, prefix };
+}
+
+async function fetchR2Object(
+  env: Env,
+  fetchImpl: typeof fetch,
+  bucket: string,
+  key: string,
+): Promise<{ res: Response; url: string }> {
+  const url = objectUrl(env, bucket, key);
+  const signed = await createR2Client(env).sign(new Request(url, { method: 'GET' }));
+  const res = await fetchImpl(signed);
+  return { res, url };
+}
+
+async function handleLatestRelease(
+  env: Env,
+  fetchImpl: typeof fetch,
+  cors: Record<string, string>,
+): Promise<Response> {
+  const { bucket, prefix } = releaseConfig(env);
+  const [manifestRes, signatureRes] = await Promise.all([
+    fetchR2Object(env, fetchImpl, bucket, `${prefix}/latest.json`),
+    fetchR2Object(env, fetchImpl, bucket, `${prefix}/latest.json.sig`),
+  ]);
+  if (manifestRes.res.status === 404 || signatureRes.res.status === 404) {
+    return json({ error: 'No agent release has been published.' }, 404, cors);
+  }
+  if (!manifestRes.res.ok || !signatureRes.res.ok) {
+    return json({ error: 'Could not read the agent release manifest.' }, 502, cors);
+  }
+  const manifest = await manifestRes.res.text();
+  const signature = (await signatureRes.res.text()).trim();
+  return new Response(JSON.stringify({ manifest, signature }), {
+    status: 200,
+    headers: {
+      ...cors,
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-store',
+    },
+  });
+}
+
+async function handleReleasePackage(
+  env: Env,
+  fetchImpl: typeof fetch,
+  filename: string,
+  cors: Record<string, string>,
+): Promise<Response> {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,160}$/.test(filename) || filename.includes('..')) {
+    return json({ error: 'Invalid release package name.' }, 400, cors);
+  }
+  const { bucket, prefix } = releaseConfig(env);
+  const { res } = await fetchR2Object(env, fetchImpl, bucket, `${prefix}/${filename}`);
+  if (res.status === 404) {
+    return json({ error: 'Release package not found.' }, 404, cors);
+  }
+  if (!res.ok) {
+    return json({ error: 'Could not read the release package.' }, 502, cors);
+  }
+  const headers: Record<string, string> = { ...cors };
+  const contentType = res.headers.get('Content-Type');
+  const contentLength = res.headers.get('Content-Length');
+  if (contentType) headers['Content-Type'] = contentType;
+  else headers['Content-Type'] = 'application/zip';
+  if (contentLength) headers['Content-Length'] = contentLength;
+  return new Response(res.body, { status: 200, headers });
+}
+
 export async function handleRequest(
   request: Request,
   env: Env,
@@ -118,6 +192,24 @@ export async function handleRequest(
   const url = new URL(request.url);
   if (request.method === 'GET' && url.pathname === '/health') {
     return json({ ok: true }, 200, cors);
+  }
+
+  // Public signed agent release channel. Integrity is enforced by the
+  // Ed25519 manifest signature and package SHA-256 verified by each agent.
+  if (request.method === 'GET' && url.pathname === '/agent/releases/latest') {
+    try {
+      return await handleLatestRelease(env, fetchImpl, cors);
+    } catch {
+      return json({ error: 'Could not reach agent release storage.' }, 502, cors);
+    }
+  }
+  if (request.method === 'GET' && url.pathname.startsWith('/agent/releases/package/')) {
+    const filename = decodeURIComponent(url.pathname.slice('/agent/releases/package/'.length));
+    try {
+      return await handleReleasePackage(env, fetchImpl, filename, cors);
+    } catch {
+      return json({ error: 'Could not reach agent release storage.' }, 502, cors);
+    }
   }
 
   const authHeader = request.headers.get('Authorization');

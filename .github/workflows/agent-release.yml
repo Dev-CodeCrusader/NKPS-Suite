@@ -1,0 +1,80 @@
+name: Release Local Agent
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'agent-v*'
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      AGENT_RELEASE_SIGNING_KEY: ${{ secrets.AGENT_RELEASE_SIGNING_KEY }}
+      AGENT_RELEASE_BUCKET: ${{ vars.AGENT_RELEASE_BUCKET || 'nkps-private' }}
+      AGENT_RELEASE_PREFIX: ${{ vars.AGENT_RELEASE_PREFIX || 'releases/agent' }}
+      AWS_DEFAULT_REGION: auto
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.12.1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build agent bundle
+        run: pnpm --filter @nkps/agent build
+
+      - name: Sign release manifest
+        run: node agent/scripts/sign-release.mjs
+
+      - name: Verify release using the public key secret
+        env:
+          AGENT_RELEASE_PUBLIC_KEY: ${{ secrets.AGENT_RELEASE_PUBLIC_KEY }}
+        run: |
+          if [ -z "$AGENT_RELEASE_PUBLIC_KEY" ]; then
+            echo "::error::AGENT_RELEASE_PUBLIC_KEY is not set"; exit 1
+          fi
+          MANIFEST=$(cat agent/dist/release/latest.json)
+          printf '%s' "$MANIFEST" > /tmp/manifest.bin
+          base64 -d agent/dist/release/latest.json.sig > /tmp/manifest.sig
+          printf '%s' "$AGENT_RELEASE_PUBLIC_KEY" > /tmp/public.pem
+          node -e '
+            const crypto = require("crypto");
+            const fs = require("fs");
+            const key = crypto.createPublicKey(fs.readFileSync("/tmp/public.pem", "utf8"));
+            const ok = crypto.verify(null, fs.readFileSync("/tmp/manifest.bin"), key, fs.readFileSync("/tmp/manifest.sig"));
+            if (!ok) { console.error("Manifest signature verification failed"); process.exit(1); }
+            console.log("Manifest signature verified");
+          '
+
+      - name: Publish signed release to R2
+        run: |
+          if [ -z "$R2_ACCOUNT_ID" ] || [ -z "$R2_ACCESS_KEY_ID" ] || [ -z "$R2_SECRET_ACCESS_KEY" ]; then
+            echo "::error::R2 credentials are not configured"; exit 1
+          fi
+          ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          PREFIX="${AGENT_RELEASE_PREFIX%/}"
+          aws --version
+          for FILE in agent/dist/release/*; do
+            NAME=$(basename "$FILE")
+            echo "Uploading $PREFIX/$NAME"
+            aws s3api put-object \
+              --endpoint-url "$ENDPOINT" \
+              --bucket "$AGENT_RELEASE_BUCKET" \
+              --key "$PREFIX/$NAME" \
+              --body "$FILE"
+          done

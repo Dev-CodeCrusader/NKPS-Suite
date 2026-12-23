@@ -96,4 +96,79 @@ describe('nkps-files worker', () => {
     expect(data.expiresIn).toBe(120);
     expect(data.url).toContain('X-Amz-Expires=120');
   });
+
+  it('serves the signed agent release manifest and signature without auth', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/latest.json.sig')) {
+        return new Response('c2lnbmF0dXJl', { status: 200 });
+      }
+      return new Response('{"version":"0.2.0"}', { status: 200 });
+    });
+    const res = await handleRequest(
+      new Request('https://worker.test/agent/releases/latest'),
+      TEST_ENV,
+      fetchMock as unknown as typeof fetch,
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
+    const data = (await res.json()) as { manifest: string; signature: string };
+    expect(data.manifest).toBe('{"version":"0.2.0"}');
+    expect(data.signature).toBe('c2lnbmF0dXJl');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const firstUrl = String((fetchMock.mock.calls[0]?.[0] as Request).url);
+    expect(firstUrl).toContain('/nkps-private/releases/agent/latest.json');
+  });
+
+  it('returns 404 when no agent release has been published', async () => {
+    const fetchMock = vi.fn(async () => new Response('missing', { status: 404 }));
+    const res = await handleRequest(
+      new Request('https://worker.test/agent/releases/latest'),
+      TEST_ENV,
+      fetchMock as unknown as typeof fetch,
+    );
+    expect(res.status).toBe(404);
+    const data = (await res.json()) as { error: string };
+    expect(data.error).toMatch(/No agent release/i);
+  });
+
+  it('serves an agent release package with exact bytes', async () => {
+    const payload = new Uint8Array([1, 2, 3, 4, 5]);
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL) => new Response(payload, { status: 200 }));
+    const res = await handleRequest(
+      new Request('https://worker.test/agent/releases/package/nkps-agent-0.2.0.cjs'),
+      TEST_ENV,
+      fetchMock as unknown as typeof fetch,
+    );
+    expect(res.status).toBe(200);
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(payload);
+    const calledUrl = String((fetchMock.mock.calls[0]?.[0] as Request).url);
+    expect(calledUrl).toContain('/nkps-private/releases/agent/nkps-agent-0.2.0.cjs');
+  });
+
+  it('rejects invalid release package names and missing packages', async () => {
+    const fetchMock = vi.fn(async () => new Response('missing', { status: 404 }));
+    const bad = await handleRequest(
+      new Request('https://worker.test/agent/releases/package/%2e%2e%2fsecret.cjs'),
+      TEST_ENV,
+      fetchMock as unknown as typeof fetch,
+    );
+    expect(bad.status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const missing = await handleRequest(
+      new Request('https://worker.test/agent/releases/package/nkps-agent-9.9.9.cjs'),
+      TEST_ENV,
+      fetchMock as unknown as typeof fetch,
+    );
+    expect(missing.status).toBe(404);
+
+    const failing = vi.fn(async () => new Response('nope', { status: 500 }));
+    const upstream = await handleRequest(
+      new Request('https://worker.test/agent/releases/package/nkps-agent-0.2.0.cjs'),
+      TEST_ENV,
+      failing as unknown as typeof fetch,
+    );
+    expect(upstream.status).toBe(502);
+  });
 });

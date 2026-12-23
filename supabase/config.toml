@@ -16,3 +16,10 @@ enabled = true
 site_url = "https://suite.nkps.in"
 additional_redirect_urls = ["https://suite.nkps.in", "http://localhost:5173"]
 enable_signup = false
+
+# Agent pairing/auth use a one-time pairing code or agent credential, not a user JWT.
+[functions.agent-register]
+verify_jwt = false
+
+[functions.agent-auth]
+verify_jwt = false
