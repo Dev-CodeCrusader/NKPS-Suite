@@ -43,29 +43,6 @@ AS $$
   END;
 $$;
 
-CREATE OR REPLACE FUNCTION core.is_agent_active()
-RETURNS boolean
-LANGUAGE sql
-STABLE
-SECURITY DEFINER
-SET search_path = core, public, auth
-AS $$
-  SELECT EXISTS (
-    SELECT 1
-    FROM core.agents a
-    WHERE a.id = core.current_agent_id()
-      AND a.branch_id = core.current_agent_branch_id()
-      AND a.is_active = true
-      AND a.revoked_at IS NULL
-      AND a.deleted_at IS NULL
-      AND CASE
-        WHEN (auth.jwt() ->> 'auth_epoch') ~ '^[0-9]{1,9}$'
-          THEN (auth.jwt() ->> 'auth_epoch')::integer = a.auth_epoch
-        ELSE false
-      END
-  );
-$$;
-
 CREATE OR REPLACE FUNCTION core.get_setting_int(
   p_key text,
   p_branch_id uuid DEFAULT NULL,
@@ -199,6 +176,30 @@ CREATE TRIGGER trg_agents_audit AFTER INSERT OR UPDATE OR DELETE ON core.agents
   FOR EACH ROW EXECUTE FUNCTION core.audit();
 CREATE TRIGGER trg_agent_jobs_audit AFTER INSERT OR UPDATE OR DELETE ON core.agent_jobs
   FOR EACH ROW EXECUTE FUNCTION core.audit();
+
+-- 3b. Helper used by RLS policies (defined after core.agents exists so SQL bodies validate)
+CREATE OR REPLACE FUNCTION core.is_agent_active()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = core, public, auth
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM core.agents a
+    WHERE a.id = core.current_agent_id()
+      AND a.branch_id = core.current_agent_branch_id()
+      AND a.is_active = true
+      AND a.revoked_at IS NULL
+      AND a.deleted_at IS NULL
+      AND CASE
+        WHEN (auth.jwt() ->> 'auth_epoch') ~ '^[0-9]{1,9}$'
+          THEN (auth.jwt() ->> 'auth_epoch')::integer = a.auth_epoch
+        ELSE false
+      END
+  );
+$$;
 
 -- 4. RPCs: portal-side management
 CREATE OR REPLACE FUNCTION core.create_agent(

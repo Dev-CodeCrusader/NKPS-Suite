@@ -6,8 +6,8 @@ Update this file at the end of every session. Keep it short and factual.
 | Milestone | Status | Last updated | Notes |
 |---|---|---|---|
 | M0 Foundation | Live backend complete; hosting upload complete | 2026-12-15 | Local gates green. Live Supabase `iqofuauuzzuqtjelwhgv` is fully migrated, module schemas are exposed to the Data API, `admin-create-user` is deployed, and the first IT Admin exists (login verified end-to-end). Hostinger deployment is successful |
-| M1 Local Agent skeleton | Implemented locally; live migration/function/release deploy pending | 2026-12-23 | Agent workspace package + migrations + Edge Functions + signed release pipeline; local gates green. No service-role/DB credentials on this machine, so live deploy + Windows install still manual |
-| M2 Print Service | Implemented locally; live migration/worker deploy + printer acceptance pending | 2026-12-23 | Print schema/RPCs/RLS, shared helpers, print handler, web screens, tests; Android screens deferred to M4 |
+| M1 Local Agent skeleton | Live backend deployed; branch PC install pending | 2026-12-23 | Agent workspace package, migrations, Edge Functions, worker release endpoints, and signed 0.1.0 release live. Remaining: set Edge Function `AGENT_JWT_SECRET`, add GitHub R2 secrets for CI releases, install on branch PC |
+| M2 Print Service | Live backend deployed; hardware acceptance pending | 2026-12-23 | Print schema/RPCs/RLS live; shared helpers, web screens, tests; Android screens deferred to M4; printer hardware checks pending |
 | M3 Attendance (web and rules) | not started | | |
 | M4 Android app and Attendance | not started | | |
 | M5 Students | not started | | |
@@ -42,7 +42,7 @@ Update this file at the end of every session. Keep it short and factual.
 
 ## M1/M2 — what was built (2026-12-23)
 
-- **Deferred deployment prerequisite.** Same as M0: no `SUPABASE_SERVICE_ROLE_KEY` / database password in this environment, so the new migration and Edge Functions are committed but not yet applied to the live project.
+- **Deployment (live 2026-12-23).** Migrations `20261223120000_core_agents_and_jobs.sql` and `20261223120100_print_service.sql` applied to `iqofuauuzzuqtjelwhgv`; remote history matches the repo (9/9). A stale partially-applied `20261215164446_core_agents_and_jobs` record, old function overloads, and obsolete settings were removed first. Edge Functions `agent-register` and `agent-auth` are deployed (`ACTIVE`, `verify_jwt: false`); the files worker was redeployed; signed agent `0.1.0` is published under `releases/agent/` in `nkps-private`.
 - **Agent package (`agent/`).** Node/TypeScript workspace package bundled by esbuild to a single `dist/index.cjs`. Outbound-only: polling with exponential backoff plus best-effort Realtime nudge, never listens on a port. Structured rotating JSON-lines log. Handlers: `ping`, `printers.sync` (`Get-Printer`/`Get-CimInstance` via static PowerShell scripts, no user input concatenation), and `print` (signed download → LibreOffice headless for non-PDF → SumatraPDF `-print-to ... -print-settings ...`, printer status pre-check, plain-language failures, temp folder always removed). `agent/README.md` documents build, NSSM install, service-account trade-off, tools/fonts, update, rollback and acceptance checks.
 - **Registration and auth.** Installer writes `config.json` with the one-time pairing code and starts the NSSM service (`NKPSLocalAgent`, auto-start, restart on crash, log rotation). Agent calls `agent-register` once, stores the credential encrypted with Windows DPAPI (`LocalMachine` scope) in `credential.dpapi`, and strips the pairing code from config. `agent-auth` issues 15-minute HS256 JWTs (`role=agent`, `branch_id`, `agent_id`, `auth_epoch`). Agent caches/refreshes tokens; a 401/403 on `agent-auth` deletes the local credential and reports revoked. Installer/uninstaller PowerShell scripts included; ACL restricts the data folder.
 - **Auto-update.** `agent-release.yml` builds on `agent-v*` tags or manual dispatch, signs the manifest with Ed25519, verifies with the public-key secret, and uploads bundle + manifest + `.sig` to the R2 release prefix. The worker serves public `GET /agent/releases/latest` and `GET /agent/releases/package/:filename`. Agent verifies the manifest signature and package SHA-256 before swapping `index.cjs`, keeps `index.cjs.prev`, skips while a job runs (retry in 5 min), and restarts via NSSM (or spawns a child outside service mode). Manual `--rollback` restores the previous bundle.
@@ -86,6 +86,15 @@ Update this file at the end of every session. Keep it short and factual.
 - **End-to-end verified (real bytes through R2):** SQL `core.files` row → `POST /upload-url` (`200`, 90 s TTL) → `PUT` to the presigned R2 URL (`200`) → `POST /confirm-upload` (`200`, `sizeBytes: 24` read back from R2 `HEAD`) → `GET /download-url/:id` (`200`, 90 s TTL) → downloaded bytes **identical** to what was uploaded. Test file, row, temp admin user, and R2 object all removed afterwards.
 - **Fix applied:** `compatibility_date` moved `2026-12-15` → `2026-12-01`. Cloudflare rejects a date ahead of UTC "today" (`Can't set compatibility date in the future`) — the dev clock is IST, so 2026-12-15 local was still 2026-12-14 UTC.
 
+## M1/M2 live deployment (2026-12-23)
+
+- **Migrations:** `20261223120000_core_agents_and_jobs` and `20261223120100_print_service` applied to `iqofuauuzzuqtjelwhgv`; `supabase_migrations.schema_migrations` now has 9/9 versions matching repo filenames. Removed stale partial `20261215164446_core_agents_and_jobs` record, old `core.agent_is_active` / `core.is_agent` / `core.retry_agent_job` functions, old `core.get_setting_int(text, integer, uuid)` overload, and obsolete agent settings. Fixed M01 ordering so `core.is_agent_active()` is created after `core.agents`. All 5 new tables exist with RLS enabled (`core.agents`, `core.agent_credentials`, `core.agent_jobs`, `print.printers`, `print.print_jobs`).
+- **RLS suite:** `supabase/tests/rls.sql` passed against live inside its rolled-back transaction. Because live branch code is `DSP` while the test fixture seeds `DASP`, the live run used a transaction-local alias (`UPDATE core.branches SET code = 'DASP' WHERE code = 'DSP'`) that was rolled back; live data was unchanged.
+- **Edge Functions:** `agent-register` and `agent-auth` deployed (`ACTIVE`, version 1, `verify_jwt: false`). `agent-register` reached validation (dummy pairing code → `401 Pairing code is invalid or expired`). `agent-auth` returns `500 Server configuration is incomplete` until `AGENT_JWT_SECRET` (or `SUPABASE_JWT_SECRET`) is exposed to Edge Functions; after setting it, a dummy credential should return `401`.
+- **Files worker:** `nkps-files` redeployed (`c306745a-feef-4fea-a296-c0f6f0d040a4`); live `/health` → `200 {"ok":true}` and `/agent/releases/latest` → `200` with signed manifest. Existing R2 worker secrets continue to work.
+- **Release key + first release:** generated Ed25519 key pair outside the repo at `..\secrets\release-private.pem` / `release-public.pem`; set GitHub repo secrets `AGENT_RELEASE_SIGNING_KEY` and `AGENT_RELEASE_PUBLIC_KEY` (status 201). Built/signed agent `0.1.0` (`nkps-agent-0.1.0.cjs`, `latest.json`, `latest.json.sig`) and uploaded to `nkps-private/releases/agent/` via Wrangler. Live worker response verified: Ed25519 signature valid, package `200`, size and SHA-256 match manifest.
+- **Still manual:** set `AGENT_JWT_SECRET` in Supabase; add GitHub repo secrets `R2_ACCOUNT_ID=3a337f5986b7da67f62c5b74c7b1f08c`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` so `.github/workflows/agent-release.yml` can publish future releases (R2 S3 keys are not available locally; only Wrangler OAuth and the worker's R2 secrets exist). Install on a branch PC and run hardware acceptance checks.
+
 ## Decisions
 - 2026-12-15 · M0 · **`users` is represented by `staff`.** Supabase Auth owns credentials (`auth.users`); `core.staff.user_id` links to it. No separate app-level users table; RLS helpers resolve `auth.uid() → staff`. Reason: single source of identity, avoids drift.
 - 2026-12-15 · M0 · **One schema per module** (`attendance`, `academics`, …) with a shared `core`. Reason: module isolation; later milestones add tables without touching core.
@@ -124,14 +133,14 @@ node scripts/verify-migrations-rls.mjs     # static "no table without RLS" check
 
 Database (local): `supabase start`, `supabase db reset` (applies migrations + seeds), then `psql "$SUPABASE_DB_URL" -f supabase/tests/rls.sql`.
 
-Deployed (live DB): all 7 migrations are already applied and the repo filenames match the live version stamps, so `supabase db push` reports nothing to do:
+Deployed (live DB): all 9 migrations are applied and the repo filenames match the live version stamps, so `supabase db push` reports nothing to do:
 
 ```bash
 supabase link --project-ref iqofuauuzzuqtjelwhgv
 supabase db push          # expect "Remote database is up to date"
 ```
 
-The `admin-create-user` Edge Function is deployed. Redeploy after editing it with `supabase functions deploy admin-create-user`.
+The `admin-create-user`, `agent-register`, and `agent-auth` Edge Functions are deployed. Redeploy after editing with `supabase functions deploy admin-create-user agent-register agent-auth`; keep `AGENT_JWT_SECRET` set to the project JWT secret.
 
 Sign in at `https://suite.nkps.in` with the seeded IT Admin (`lalatendu.nanda@nkps.in`, password from `SEED_ADMIN_PASSWORD` in `.env`, already changed at first login and not stored in this repo) — the app forces a password change on first login. Create other staff from Admin → Staff. `pnpm seed:admin` remains the idempotent way to re-seed/re-promote the first IT Admin once `SUPABASE_SERVICE_ROLE_KEY` is set locally.
 
@@ -144,10 +153,8 @@ Sign in at `https://suite.nkps.in` with the seeded IT Admin (`lalatendu.nanda@nk
 - **Notification delivery** is in-app (Realtime) only; push / WhatsApp / email channels are table-configured but wired in M11/M12.
 - **Branch coordinates** intentionally blank in seed; geofence cannot be tested until IT Admin fills them.
 - **Seeded admin password** is no longer the placeholder: it was changed at first login (`core.staff.must_change_password` is now `false`). Keep it out of the repo.
-- **M1/M2 live deployment pending (needs credentials not present on this dev machine):**
-  1. `supabase db push` to apply `20261223120000_core_agents_and_jobs.sql` and `20261223120100_print_service.sql`; confirm `agent` DB role + `pgrst.db_schemas` still include the module schemas.
-  2. `supabase functions deploy agent-register agent-auth` and set `AGENT_JWT_SECRET` (or confirm `SUPABASE_JWT_SECRET` is available) to the project JWT secret PostgREST verifies.
-  3. Redeploy `workers/files` (new public release endpoints); optionally set `AGENT_RELEASE_BUCKET` / `AGENT_RELEASE_PREFIX`.
-  4. Generate an Ed25519 key pair (`node agent/scripts/generate-release-key.mjs <dir>`); add GitHub secrets `AGENT_RELEASE_SIGNING_KEY` (private PEM/base64) and `AGENT_RELEASE_PUBLIC_KEY` (public PEM); keep the private key out of the repo.
-  5. On a branch PC install Node 20+, SumatraPDF, LibreOffice, Noto fonts (English/Odia/Hindi); run `agent/scripts/install-agent.ps1` with a portal pairing code and the public key; verify Online + ping + reboot + revoke-from-portal.
+- **M1/M2 remaining manual items:**
+  1. Set Edge Function secret `AGENT_JWT_SECRET` to the project legacy JWT secret in Supabase Dashboard → Edge Functions → Secrets, then re-test `agent-auth`; a dummy credential should return `401`, not `500`.
+  2. Add GitHub Actions repo secrets `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` so `agent-release.yml` can publish future signed releases to R2. Release `0.1.0` is already live; manual publish works with `wrangler r2 object put ... --remote`.
+  3. On a branch PC install Node 20+, SumatraPDF, LibreOffice, Noto fonts (English/Odia/Hindi); run `agent/scripts/install-agent.ps1` with a portal pairing code and the public key from `..\secrets\release-public.pem`; verify Online + ping + reboot + revoke-from-portal.
 - **M2 manual print acceptance checklist (pending hardware):** USB printer; network printer; monochrome vs colour on a colour printer; duplex; 3 copies; DOCX; PPTX; Odia PDF; Hindi PDF (fonts correct); printer switched off → failed job with clear plain-language reason; retry works; two jobs queued at once print one after the other and never twice; a user without `print.colour.use` cannot choose colour; closing the browser after submit does not affect the job; daily limit and approval-threshold flows against live settings.
