@@ -120,6 +120,11 @@ Set these in **GitHub Repository -> Settings -> Secrets and variables -> Actions
 | `HOSTINGER_REMOTE_DIR` | `/home/u738929575/domains/suite.nkps.in/public_html` (default) | optional |
 | `HOSTINGER_BACKUP_DIR` | `/home/u738929575/domains/suite.nkps.in/suite_prev` (default; must differ from the remote dir) | optional |
 | `SUPABASE_DB_URL` | Postgres connection string; enables the live RLS check job | optional |
+| `AGENT_RELEASE_SIGNING_KEY` | Ed25519 private key (base64/PEM) used by `agent-release.yml` to sign `latest.json` | for agent releases |
+| `AGENT_RELEASE_PUBLIC_KEY` | matching public key; workflow verifies the signature before upload | for agent releases |
+| `R2_ACCOUNT_ID` | Cloudflare account ID for R2 S3 endpoint | for agent releases |
+| `R2_ACCESS_KEY_ID` | R2 S3 Access Key ID; workflow maps it to `AWS_ACCESS_KEY_ID` | for agent releases |
+| `R2_SECRET_ACCESS_KEY` | R2 S3 Secret Access Key; workflow maps it to `AWS_SECRET_ACCESS_KEY` | for agent releases |
 
 The workflow defaults to **SFTP on port 65002**, so in the common case you only need to add `HOSTINGER_SFTP_HOST`, `HOSTINGER_SFTP_USER`, `HOSTINGER_SFTP_PASSWORD`, plus the two `VITE_*` values and the `HOSTINGER_DEPLOY_ENABLED` variable.
 

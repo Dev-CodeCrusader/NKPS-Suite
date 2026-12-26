@@ -176,6 +176,11 @@ uploads the bundle, manifest, and `.sig` to R2. The worker serves
 `GET /agent/releases/latest` and `GET /agent/releases/package/:filename` from
 that prefix.
 
+The workflow needs GitHub Actions repo secrets `AGENT_RELEASE_SIGNING_KEY`,
+`AGENT_RELEASE_PUBLIC_KEY`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, and
+`R2_SECRET_ACCESS_KEY`. It exposes the R2 key pair to AWS CLI as
+`AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`.
+
 The agent compares the manifest version to its own, downloads the bundle,
 verifies size/SHA-256, writes `index.cjs.new`, copies the current
 `index.cjs` to `index.cjs.prev`, and renames the new bundle into place. It skips
