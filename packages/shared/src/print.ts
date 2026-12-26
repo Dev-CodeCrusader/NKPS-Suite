@@ -1,3 +1,5 @@
+import { PDFDocument } from 'pdf-lib';
+
 /**
  * Print service shared types and pure rules.
  *
@@ -175,7 +177,10 @@ export interface PrintValidationResult {
   options: PrintOptions;
 }
 
-const PAGE_RANGE_RE = /^\d+(?:-\d*)?(?:,\d+(?:-\d*)?)*$/;
+export const PRINT_MAX_PAGE_COUNT = 1_000_000;
+
+const PAGE_RANGE_RE =
+  /^\d{1,7}(?:-\d{0,7})?(?:,\d{1,7}(?:-\d{0,7})?)*$/;
 
 export function normalizePageRange(input: string | null | undefined): string {
   return (input ?? '').replace(/\s+/g, '').replace(/,+/g, ',').replace(/^,|,$/g, '');
@@ -188,13 +193,68 @@ export function isValidPageRange(input: string | null | undefined): boolean {
   for (const part of value.split(',')) {
     const [startRaw, endRaw] = part.split('-');
     const start = Number(startRaw);
-    if (!Number.isInteger(start) || start < 1) return false;
+    if (!Number.isInteger(start) || start < 1 || start > PRINT_MAX_PAGE_COUNT) return false;
     if (endRaw !== undefined && endRaw !== '') {
       const end = Number(endRaw);
-      if (!Number.isInteger(end) || end < start) return false;
+      if (!Number.isInteger(end) || end < start || end > PRINT_MAX_PAGE_COUNT) return false;
     }
   }
   return true;
+}
+
+/**
+ * Counts the pages selected by a page range, bounded by the document's page
+ * count, without double-counting overlapping ranges. Mirrors
+ * `print.page_range_count` in SQL.
+ */
+export function countSelectedPages(
+  pageRange: string | null | undefined,
+  pageCount: number | null | undefined,
+): number {
+  const pages = Math.min(
+    Math.max(Number.isFinite(pageCount ?? 0) ? Math.floor(pageCount ?? 0) : 1, 1),
+    PRINT_MAX_PAGE_COUNT,
+  );
+  const range = normalizePageRange(pageRange);
+  if (!range || !isValidPageRange(range)) return pages;
+
+  const intervals = range
+    .split(',')
+    .map((part) => {
+      const [startRaw, endRaw] = part.split('-');
+      const start = Number(startRaw);
+      const end =
+        endRaw === undefined
+          ? start
+          : endRaw === ''
+            ? pages
+            : Number(endRaw);
+      return { start, end: Math.min(end, pages) };
+    })
+    .filter(({ start, end }) => start <= pages && end >= start)
+    .sort((a, b) => a.start - b.start || a.end - b.end);
+
+  let total = 0;
+  let curStart: number | null = null;
+  let curEnd = 0;
+  for (const { start, end } of intervals) {
+    if (curStart === null) {
+      curStart = start;
+      curEnd = end;
+    } else if (start <= curEnd + 1) {
+      curEnd = Math.max(curEnd, end);
+    } else {
+      total += curEnd - curStart + 1;
+      curStart = start;
+      curEnd = end;
+    }
+  }
+  if (curStart !== null) total += curEnd - curStart + 1;
+  return Math.max(total, 1);
+}
+
+export function effectivePages(options: PrintOptions): number {
+  return countSelectedPages(options.pageRange, options.pageCount ?? 1) * options.copies;
 }
 
 export function normalizePrintOptions(input: Partial<PrintOptions> | null | undefined): PrintOptions {
@@ -255,7 +315,7 @@ export function validatePrintOptions(
     if (!caps.colour) {
       errors.push('This printer does not support colour printing.');
     }
-    if (context.canUseColour === false) {
+    if (context.canUseColour !== true) {
       errors.push('You do not have permission to print in colour.');
     }
   }
@@ -295,7 +355,10 @@ export function buildSumatraSettings(options: Partial<PrintOptions> | null | und
   return tokens.join(',');
 }
 
-/** Lightweight PDF page count estimate (used before upload and in the agent). */
+/**
+ * Lightweight PDF page count estimate for simple uncompressed PDFs.
+ * Prefer `resolvePdfPageCount()` which parses modern compressed PDFs too.
+ */
 export function countPdfPagesFromBytes(bytes: Uint8Array | string): number | null {
   const text =
     typeof bytes === 'string'
@@ -304,6 +367,27 @@ export function countPdfPagesFromBytes(bytes: Uint8Array | string): number | nul
   const matches = text.match(/\/Type\s*\/Page\b(?!s)/g);
   if (!matches || matches.length === 0) return null;
   return matches.length;
+}
+
+/**
+ * Accurate PDF page count using pdf-lib (handles compressed object streams),
+ * with the regex estimate as a fallback for damaged files.
+ */
+export async function resolvePdfPageCount(
+  bytes: Uint8Array | ArrayBuffer,
+): Promise<number | null> {
+  const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  try {
+    const doc = await PDFDocument.load(data, {
+      ignoreEncryption: true,
+      updateMetadata: false,
+    });
+    const count = doc.getPageCount();
+    if (Number.isInteger(count) && count > 0) return count;
+  } catch {
+    // fall through to the simple estimate
+  }
+  return countPdfPagesFromBytes(data);
 }
 
 export interface PrintRpcClient {

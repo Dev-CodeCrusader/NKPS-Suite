@@ -1,14 +1,19 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Pencil, Printer, RefreshCw } from 'lucide-react';
+import { AlertTriangle, Pencil, Printer, RefreshCw } from 'lucide-react';
 import {
   ALL_BRANCHES_ID,
   PRINT_PAPER_SIZES,
   type PrinterRecord,
 } from '@nkps/shared';
 import { useAuth } from '../../lib/authContext';
-import { coreDb, requireSupabase } from '../../lib/supabase';
+import { requireSupabase } from '../../lib/supabase';
 import { formatDateTime, relativeTime } from './ui';
+
+interface AgentTools {
+  sumatraPdf?: boolean;
+  libreoffice?: boolean;
+}
 
 interface AgentLite {
   id: string;
@@ -16,6 +21,9 @@ interface AgentLite {
   branch_id: string;
   is_active: boolean;
   revoked_at: string | null;
+  is_online: boolean;
+  tools: AgentTools | null;
+  last_heartbeat_at: string | null;
 }
 
 interface PrinterEditForm {
@@ -28,8 +36,70 @@ interface PrinterEditForm {
   is_active: boolean;
 }
 
+interface AgentReadiness {
+  severity: 'ok' | 'warn' | 'danger';
+  label: string;
+  detail: string;
+}
+
 function printDb() {
   return requireSupabase().schema('print');
+}
+
+function agentReadiness(agent: AgentLite | null | undefined): AgentReadiness {
+  if (!agent) {
+    return {
+      severity: 'danger',
+      label: 'No agent linked',
+      detail: 'Run printer discovery from an active branch agent before enabling this printer.',
+    };
+  }
+  if (agent.revoked_at || !agent.is_active) {
+    return {
+      severity: 'danger',
+      label: 'Agent revoked',
+      detail: 'The agent linked to this printer has been revoked. Re-pair the branch computer and sync printers.',
+    };
+  }
+  if (!agent.is_online) {
+    return {
+      severity: 'warn',
+      label: 'Agent offline',
+      detail: 'The branch computer is offline. Jobs wait until the agent is back online.',
+    };
+  }
+  if (agent.tools?.sumatraPdf === false) {
+    return {
+      severity: 'danger',
+      label: 'SumatraPDF missing',
+      detail: 'Install SumatraPDF on the branch computer (or set NKPS_SUMATRA_PATH) and restart the agent before printing.',
+    };
+  }
+  if (agent.tools?.libreoffice === false) {
+    return {
+      severity: 'warn',
+      label: 'LibreOffice missing',
+      detail: 'PDFs can still print, but Word, Excel, PowerPoint, text and image files cannot be converted on this computer.',
+    };
+  }
+  if (agent.tools?.sumatraPdf !== true) {
+    return {
+      severity: 'warn',
+      label: 'Tools not reported',
+      detail: 'The agent has not reported tool readiness yet. Wait for the next heartbeat or restart the agent.',
+    };
+  }
+  return {
+    severity: 'ok',
+    label: 'Ready',
+    detail: 'Agent is online and required tools are available.',
+  };
+}
+
+function readinessBadgeClass(severity: AgentReadiness['severity']): string {
+  if (severity === 'danger') return 'border-rose-200 bg-rose-50 text-rose-700';
+  if (severity === 'warn') return 'border-amber-200 bg-amber-50 text-amber-800';
+  return 'border-emerald-200 bg-emerald-50 text-emerald-700';
 }
 
 export function PrintersPage() {
@@ -53,9 +123,12 @@ export function PrintersPage() {
       }
       const [printersRes, agentsRes] = await Promise.all([
         query,
-        coreDb()
-          .from('agents')
-          .select('id, name, branch_id, is_active, revoked_at')
+        requireSupabase()
+          .schema('core')
+          .from('agent_status')
+          .select(
+            'id, name, branch_id, is_active, revoked_at, is_online, tools, last_heartbeat_at',
+          )
           .is('deleted_at', null)
           .order('name'),
       ]);
@@ -75,8 +148,25 @@ export function PrintersPage() {
     return map;
   }, [data?.agents]);
 
+  const printerById = useMemo(() => {
+    const map = new Map<string, PrinterRecord>();
+    for (const p of data?.printers ?? []) map.set(p.id, p);
+    return map;
+  }, [data?.printers]);
+
+  const editingPrinter = editForm ? (printerById.get(editForm.id) ?? null) : null;
+  const editingReadiness = editForm
+    ? agentReadiness(
+        editingPrinter?.agent_id ? agentById.get(editingPrinter.agent_id) : null,
+      )
+    : null;
+
   const saveMutation = useMutation({
     mutationFn: async (form: PrinterEditForm) => {
+      const label = form.label.trim();
+      if (!label) {
+        throw new Error('Enter a display label for the printer.');
+      }
       const paperSizes = Array.from(
         new Set(
           form.paperSizes
@@ -88,10 +178,10 @@ export function PrintersPage() {
       if (paperSizes.length === 0) {
         throw new Error('Enter at least one supported paper size (for example A4, A3).');
       }
-      const { error: err } = await printDb()
+      const { data: updated, error: err } = await printDb()
         .from('printers')
         .update({
-          label: form.label.trim() || undefined,
+          label,
           connection: form.connection,
           capabilities: {
             colour: form.colour,
@@ -100,8 +190,15 @@ export function PrintersPage() {
           },
           is_active: form.is_active,
         })
-        .eq('id', form.id);
+        .eq('id', form.id)
+        .is('deleted_at', null)
+        .select('id');
       if (err) throw new Error(err.message);
+      if (!updated || updated.length === 0) {
+        throw new Error(
+          'The printer was not updated. It may have been removed, or you may not have permission to edit it for this branch.',
+        );
+      }
     },
     onSuccess: async () => {
       setEditForm(null);
@@ -110,6 +207,7 @@ export function PrintersPage() {
       await qc.invalidateQueries({ queryKey: ['print-printers'] });
     },
     onError: (err) => {
+      setNotice(null);
       setErrorMsg(err instanceof Error ? err.message : 'Could not save the printer.');
     },
   });
@@ -181,6 +279,14 @@ export function PrintersPage() {
               Close
             </button>
           </div>
+          {editingReadiness && editingReadiness.severity !== 'ok' && (
+            <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>
+                <strong>{editingReadiness.label}:</strong> {editingReadiness.detail}
+              </span>
+            </div>
+          )}
           <div className="mt-4 grid gap-4 sm:grid-cols-2">
             <div>
               <label className="block text-xs font-medium text-slate-700" htmlFor="printer-label">
@@ -189,6 +295,7 @@ export function PrintersPage() {
               <input
                 id="printer-label"
                 type="text"
+                maxLength={120}
                 value={editForm.label}
                 onChange={(e) => setEditForm({ ...editForm, label: e.target.value })}
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
@@ -282,7 +389,7 @@ export function PrintersPage() {
                 onChange={(e) => setEditForm({ ...editForm, is_active: e.target.checked })}
                 className="h-4 w-4 rounded border-slate-300"
               />
-              Active (available in Upload & Print)
+              Active (available in Upload &amp; Print)
             </label>
           </div>
           <div className="mt-4 flex justify-end gap-2">
@@ -334,6 +441,7 @@ export function PrintersPage() {
             <tbody className="divide-y divide-slate-100">
               {(data?.printers ?? []).map((printer) => {
                 const agent = printer.agent_id ? agentById.get(printer.agent_id) : null;
+                const readiness = agentReadiness(agent);
                 const branch = branches.find((b) => b.id === printer.branch_id);
                 const caps = printer.capabilities;
                 return (
@@ -359,13 +467,26 @@ export function PrintersPage() {
                       {agent ? (
                         <>
                           <p>{agent.name}</p>
-                          {(!agent.is_active || agent.revoked_at) && (
-                            <p className="mt-0.5 text-[11px] text-rose-600">Agent revoked</p>
-                          )}
+                          <p className="mt-0.5 text-[11px] text-slate-400">
+                            {agent.is_online
+                              ? `Online · ${formatDateTime(agent.last_heartbeat_at)}`
+                              : `Last heartbeat ${relativeTime(agent.last_heartbeat_at)}`}
+                          </p>
                         </>
                       ) : (
                         <span className="text-slate-400">Unassigned</span>
                       )}
+                      <span
+                        className={`mt-1 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${readinessBadgeClass(
+                          readiness.severity,
+                        )}`}
+                        title={readiness.detail}
+                      >
+                        {readiness.severity !== 'ok' && (
+                          <AlertTriangle className="h-3 w-3 shrink-0" />
+                        )}
+                        {readiness.label}
+                      </span>
                     </td>
                     <td className="px-4 py-3">
                       <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium uppercase text-slate-600">

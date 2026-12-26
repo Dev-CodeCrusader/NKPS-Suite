@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+  type FormEvent,
+} from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, FileText, Printer, Upload } from 'lucide-react';
@@ -9,38 +17,55 @@ import {
   PRINT_FIT_MODES,
   PRINT_ORIENTATIONS,
   PERMISSION_KEYS,
-  countPdfPagesFromBytes,
+  STORAGE_DEFAULTS,
+  countSelectedPages,
   createPrintJob,
   formatBytes,
+  resolvePdfPageCount,
   validatePrintOptions,
   type PrintJobRecord,
   type PrintOptions,
   type PrinterCapabilities,
-  type PrinterRecord,
 } from '@nkps/shared';
 import { useAuth } from '../../lib/authContext';
 import { uploadFile } from '../../lib/fileService';
-import { coreDb, requireSupabase } from '../../lib/supabase';
+import { requireSupabase } from '../../lib/supabase';
 
 const ACCEPTED_FILES =
   '.pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.odt,.ods,.odp,.rtf,.txt,.csv,image/*';
 
-function printDb() {
-  return requireSupabase().schema('print');
+interface AgentTools {
+  sumatraPdf?: boolean;
+  libreoffice?: boolean;
 }
 
-function defaultOptions(caps: PrinterCapabilities): PrintOptions {
-  const paperSizes = caps.paperSizes.length > 0 ? caps.paperSizes : ['A4'];
-  return {
-    copies: 1,
-    colourMode: 'monochrome',
-    duplexMode: 'simplex',
-    paperSize: paperSizes[0] ?? 'A4',
-    orientation: 'auto',
-    fit: 'fit',
-    pageRange: '',
-    pageCount: null,
-  };
+interface AvailablePrinter {
+  id: string;
+  branch_id: string;
+  agent_id: string | null;
+  windows_name: string;
+  label: string;
+  connection: 'usb' | 'network';
+  capabilities: PrinterCapabilities;
+  windows_status: string | null;
+  last_seen_at: string | null;
+  is_present: boolean;
+  is_default: boolean;
+  is_active: boolean;
+  agent_online: boolean;
+  agent_name: string | null;
+  agent_version: string | null;
+  agent_tools: AgentTools | null;
+}
+
+interface PrintLimits {
+  branch_id: string;
+  max_copies: number;
+  daily_limit: number;
+  used_today: number;
+  remaining_pages: number | null;
+  approval_threshold: number;
+  max_upload_size_mb: number;
 }
 
 function isPdf(file: File | null | undefined): boolean {
@@ -65,43 +90,20 @@ export function UploadAndPrintPage() {
   });
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [createdJob, setCreatedJob] = useState<PrintJobRecord | null>(null);
+  const [dragActive, setDragActive] = useState(false);
   const previewRef = useRef<string | null>(null);
-
-  const { data: settings } = useQuery({
-    queryKey: ['print-settings'],
-    queryFn: async () => {
-      const { data, error } = await coreDb()
-        .from('settings')
-        .select('key, value')
-        .in('key', ['print_max_copies'])
-        .is('branch_id', null)
-        .is('deleted_at', null);
-      if (error) throw new Error(error.message);
-      const maxCopiesRaw = data?.find((row) => row.key === 'print_max_copies')?.value;
-      const maxCopies = Number(maxCopiesRaw);
-      return {
-        maxCopies: Number.isInteger(maxCopies) && maxCopies >= 1 ? maxCopies : PRINT_DEFAULTS.maxCopies,
-      };
-    },
-  });
-  const maxCopies = settings?.maxCopies ?? PRINT_DEFAULTS.maxCopies;
 
   const { data: printers, isLoading: printersLoading, error: printersError } = useQuery({
     queryKey: ['print-printers', 'available', activeBranchId],
     queryFn: async () => {
-      let query = printDb()
-        .from('printers')
-        .select('*')
-        .is('deleted_at', null)
-        .eq('is_active', true)
-        .eq('is_present', true)
-        .order('label');
-      if (activeBranchId && activeBranchId !== ALL_BRANCHES_ID) {
-        query = query.eq('branch_id', activeBranchId);
-      }
-      const { data, error } = await query;
+      const { data, error } = await requireSupabase()
+        .schema('print')
+        .rpc('list_available_printers', {
+          p_branch_id:
+            activeBranchId && activeBranchId !== ALL_BRANCHES_ID ? activeBranchId : null,
+        });
       if (error) throw new Error(error.message);
-      return (data ?? []) as unknown as PrinterRecord[];
+      return (Array.isArray(data) ? data : []) as unknown as AvailablePrinter[];
     },
     refetchInterval: 15_000,
   });
@@ -119,30 +121,66 @@ export function UploadAndPrintPage() {
       return;
     }
     if (!printers.some((p) => p.id === selectedPrinterId)) {
-      setSelectedPrinterId(printers[0]!.id);
+      const firstOnline = printers.find((p) => p.agent_online);
+      setSelectedPrinterId((firstOnline ?? printers[0])!.id);
     }
   }, [printers, selectedPrinterId]);
 
-  // Reset options to compatible defaults when the printer changes.
+  // Clear options that the selected printer does not support, without resetting
+  // the user's orientation/scaling choices on every background refetch.
   useEffect(() => {
     if (!selectedPrinter) return;
     const caps = selectedPrinter.capabilities;
+    const capsSizes = (caps.paperSizes?.length ? caps.paperSizes : ['A4']).map((s) =>
+      s.toUpperCase(),
+    );
     setOptions((prev) => {
-      const paperSizes = caps.paperSizes.length > 0 ? caps.paperSizes : ['A4'];
-      const fallback = defaultOptions(caps);
-      return {
+      const next: PrintOptions = {
         ...prev,
-        paperSize: paperSizes.includes(prev.paperSize.toUpperCase())
+        paperSize: capsSizes.includes(prev.paperSize.toUpperCase())
           ? prev.paperSize.toUpperCase()
-          : (paperSizes[0] ?? 'A4'),
+          : (capsSizes[0] ?? 'A4'),
         colourMode: caps.colour ? prev.colourMode : 'monochrome',
         duplexMode: caps.duplex ? prev.duplexMode : 'simplex',
-        orientation: fallback.orientation,
       };
+      if (
+        next.paperSize === prev.paperSize &&
+        next.colourMode === prev.colourMode &&
+        next.duplexMode === prev.duplexMode
+      ) {
+        return prev;
+      }
+      return next;
     });
   }, [selectedPrinter]);
 
-  // Compute PDF page count and preview URL.
+  const effectiveBranchId =
+    selectedPrinter?.branch_id ??
+    (activeBranchId && activeBranchId !== ALL_BRANCHES_ID ? activeBranchId : '');
+
+  const { data: limits } = useQuery({
+    queryKey: ['print-limits', effectiveBranchId],
+    enabled: Boolean(effectiveBranchId),
+    queryFn: async () => {
+      const { data, error } = await requireSupabase()
+        .schema('print')
+        .rpc('get_print_limits', { p_branch_id: effectiveBranchId });
+      if (error) throw new Error(error.message);
+      return data as unknown as PrintLimits;
+    },
+    refetchInterval: 30_000,
+  });
+
+  const maxCopies = limits?.max_copies ?? PRINT_DEFAULTS.maxCopies;
+  const maxUploadSizeMb = limits?.max_upload_size_mb ?? STORAGE_DEFAULTS.MAX_UPLOAD_SIZE_MB;
+
+  useEffect(() => {
+    setOptions((prev) =>
+      prev.copies > maxCopies ? { ...prev, copies: maxCopies } : prev,
+    );
+  }, [maxCopies]);
+
+  // Compute accurate PDF page count and preview URL.
   useEffect(() => {
     if (previewRef.current) {
       URL.revokeObjectURL(previewRef.current);
@@ -157,9 +195,9 @@ export function UploadAndPrintPage() {
     let cancelled = false;
     void file
       .arrayBuffer()
-      .then((buf) => {
-        if (cancelled) return;
-        setPdfPageCount(countPdfPagesFromBytes(new Uint8Array(buf)));
+      .then(async (buf) => {
+        const count = await resolvePdfPageCount(new Uint8Array(buf));
+        if (!cancelled) setPdfPageCount(count);
       })
       .catch(() => undefined);
     return () => {
@@ -188,37 +226,95 @@ export function UploadAndPrintPage() {
     [options, selectedPrinter, canUseColour, maxCopies],
   );
 
+  const caps = selectedPrinter?.capabilities ?? {
+    colour: false,
+    duplex: false,
+    paperSizes: ['A4'],
+  };
+  const paperSizes = caps.paperSizes?.length ? caps.paperSizes : ['A4'];
+
+  const agentOnline = selectedPrinter?.agent_online === true;
+  const sumatraMissing = selectedPrinter?.agent_tools?.sumatraPdf === false;
+  const libreofficeMissing = selectedPrinter?.agent_tools?.libreoffice === false;
+  const needsConversion = Boolean(file && !isPdf(file));
+  const toolsReady = !sumatraMissing && !(needsConversion && libreofficeMissing);
+  const printerReady = Boolean(selectedPrinter && agentOnline && toolsReady);
+
+  const estimatedPages = isPdf(file) ? (pdfPageCount ?? 1) : 1;
+  const selectedPages = countSelectedPages(validation.options.pageRange, estimatedPages);
+  const estimatedEffectivePages = selectedPages * validation.options.copies;
+  const remainingPages =
+    limits && limits.daily_limit > 0 ? (limits.remaining_pages ?? 0) : null;
+  const overDailyLimit = remainingPages !== null && estimatedEffectivePages > remainingPages;
+  const approvalLikely = Boolean(
+    limits && limits.approval_threshold > 0 && estimatedEffectivePages > limits.approval_threshold,
+  );
+
   const submitMutation = useMutation({
     mutationFn: async () => {
       if (!file) throw new Error('Choose a file to print.');
       if (!selectedPrinter) throw new Error('Choose an active printer.');
-      if (!validation.ok) throw new Error(validation.errors[0] ?? 'Check the print options.');
       if (!canCreate) throw new Error('You do not have permission to create print jobs.');
+      if (!selectedPrinter.agent_online) {
+        throw new Error(
+          'The branch computer agent is offline. Check that the computer is switched on and the NKPS Local Agent is running, then try again.',
+        );
+      }
+      if (!toolsReady) {
+        throw new Error(
+          sumatraMissing
+            ? 'SumatraPDF is not detected on the branch computer. Ask IT Admin to install it or restart the agent.'
+            : 'LibreOffice is not detected on the branch computer, so this file type cannot be converted. Ask IT Admin to install LibreOffice or restart the agent.',
+        );
+      }
+      if (!validation.ok) throw new Error(validation.errors[0] ?? 'Check the print options.');
+      if (file.size > maxUploadSizeMb * 1024 * 1024) {
+        throw new Error(`File exceeds the ${maxUploadSizeMb} MB upload limit.`);
+      }
 
       const upload = await uploadFile(file, {
         bucket: 'nkps-private',
         kind: 'document',
         moduleKey: 'print',
         branchId: selectedPrinter.branch_id,
+        maxUploadSizeMb,
       });
 
-      const job = await createPrintJob(requireSupabase(), {
-        fileId: upload.fileId,
-        printerId: selectedPrinter.id,
-        options: {
-          ...validation.options,
-          pageCount: isPdf(file) ? (pdfPageCount ?? 1) : 1,
-        },
-        sourceModule: 'print',
-        sourceId: null,
-      });
-      return job as unknown as PrintJobRecord;
+      try {
+        const job = await createPrintJob(requireSupabase(), {
+          fileId: upload.fileId,
+          printerId: selectedPrinter.id,
+          options: {
+            ...validation.options,
+            pageCount: isPdf(file) ? (pdfPageCount ?? 1) : 1,
+          },
+          sourceModule: 'print',
+          sourceId: null,
+        });
+        return job as unknown as PrintJobRecord;
+      } catch (err) {
+        // Only discard a brand-new upload; a deduplicated file may already be in use.
+        if (!upload.reused) {
+          await requireSupabase()
+            .schema('print')
+            .rpc('discard_uploaded_file', { p_file_id: upload.fileId })
+            .then(
+              () => undefined,
+              () => undefined,
+            );
+        }
+        throw err;
+      }
     },
     onSuccess: async (job) => {
       setErrorMsg(null);
       setCreatedJob(job);
       setFile(null);
-      await qc.invalidateQueries({ queryKey: ['print-jobs'] });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['print-jobs'] }),
+        qc.invalidateQueries({ queryKey: ['print-limits'] }),
+        qc.invalidateQueries({ queryKey: ['print-printers'] }),
+      ]);
     },
     onError: (err) => {
       setCreatedJob(null);
@@ -226,16 +322,46 @@ export function UploadAndPrintPage() {
     },
   });
 
-  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const selected = e.target.files?.[0] ?? null;
+  const handleSelectedFile = (selected: File | null) => {
     setCreatedJob(null);
     setErrorMsg(null);
-    if (selected && selected.size > 5 * 1024 * 1024) {
+    if (!selected) {
       setFile(null);
-      setErrorMsg('File exceeds the 5 MB upload limit. Compress it or ask IT Admin to raise the limit.');
+      return;
+    }
+    if (selected.size > maxUploadSizeMb * 1024 * 1024) {
+      setFile(null);
+      setErrorMsg(
+        `File exceeds the ${maxUploadSizeMb} MB upload limit. Compress it or ask IT Admin to raise the limit.`,
+      );
       return;
     }
     setFile(selected);
+  };
+
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const selected = e.target.files?.[0] ?? null;
+    e.target.value = '';
+    handleSelectedFile(selected);
+  };
+
+  const handleDragOver = (e: DragEvent<HTMLElement>) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    setDragActive(true);
+  };
+
+  const handleDragLeave = (e: DragEvent<HTMLElement>) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      setDragActive(false);
+    }
+  };
+
+  const handleDrop = (e: DragEvent<HTMLElement>) => {
+    e.preventDefault();
+    setDragActive(false);
+    const dropped = e.dataTransfer.files?.[0] ?? null;
+    if (dropped) handleSelectedFile(dropped);
   };
 
   const handleSubmit = (e: FormEvent) => {
@@ -253,19 +379,11 @@ export function UploadAndPrintPage() {
     );
   }
 
-  const caps = selectedPrinter?.capabilities ?? {
-    colour: false,
-    duplex: false,
-    paperSizes: ['A4'],
-  };
-  const paperSizes = caps.paperSizes.length > 0 ? caps.paperSizes : ['A4'];
-  const estimatedPages = isPdf(file) ? (pdfPageCount ?? 1) : 1;
-
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-slate-900">Upload & Print</h1>
+          <h1 className="text-xl font-bold text-slate-900">Upload &amp; Print</h1>
           <p className="text-xs text-slate-500">
             Upload a PDF, Word, Excel, PowerPoint, image or text file and print it on a branch
             printer. Jobs continue even if you close the browser.
@@ -312,7 +430,14 @@ export function UploadAndPrintPage() {
       ) : (
         <form onSubmit={handleSubmit} className="grid gap-6 lg:grid-cols-3">
           <div className="space-y-5 lg:col-span-2">
-            <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <section
+              className={`rounded-xl border bg-white p-5 shadow-sm transition-colors ${
+                dragActive ? 'border-indigo-400 ring-2 ring-indigo-200' : 'border-slate-200'
+              }`}
+              onDragOver={handleDragOver}
+              onDragLeave={handleDragLeave}
+              onDrop={handleDrop}
+            >
               <h2 className="text-sm font-semibold text-slate-900">1. Choose the file</h2>
               <div className="mt-3 flex flex-wrap items-center gap-3">
                 <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-indigo-900 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-800">
@@ -325,22 +450,25 @@ export function UploadAndPrintPage() {
                     className="hidden"
                   />
                 </label>
+                <span className="text-[11px] text-slate-500">or drag and drop a file here</span>
                 {file && (
-                  <div className="flex items-center gap-2 text-xs text-slate-700">
-                    <FileText className="h-4 w-4 text-slate-400" />
-                    <span className="font-medium">{file.name}</span>
-                    <span className="text-slate-500">{formatBytes(file.size)}</span>
+                  <div className="flex min-w-0 items-center gap-2 text-xs text-slate-700">
+                    <FileText className="h-4 w-4 shrink-0 text-slate-400" />
+                    <span className="truncate font-medium" title={file.name}>
+                      {file.name}
+                    </span>
+                    <span className="shrink-0 text-slate-500">{formatBytes(file.size)}</span>
                     {isPdf(file) && pdfPageCount !== null && (
-                      <span className="rounded bg-slate-100 px-2 py-0.5 text-slate-600">
-                        {pdfPageCount} pages
+                      <span className="shrink-0 rounded bg-slate-100 px-2 py-0.5 text-slate-600">
+                        {pdfPageCount} {pdfPageCount === 1 ? 'page' : 'pages'}
                       </span>
                     )}
                   </div>
                 )}
               </div>
               <p className="mt-2 text-[11px] text-slate-500">
-                Upload limit 5 MB (adjustable in Settings). PDFs print directly; other formats are
-                converted to PDF by the branch agent with LibreOffice.
+                Upload limit {maxUploadSizeMb} MB (from branch settings). PDFs print directly;
+                other formats are converted to PDF by the branch agent with LibreOffice.
               </p>
 
               {previewUrl && (
@@ -355,13 +483,13 @@ export function UploadAndPrintPage() {
               {file && !isPdf(file) && (
                 <p className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
                   Preview is available for PDF files. This file will be converted to PDF on the
-                  branch computer before printing.
+                  branch computer before printing, so its final page count is confirmed there.
                 </p>
               )}
             </section>
 
             <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-              <h2 className="text-sm font-semibold text-slate-900">2. Printer & options</h2>
+              <h2 className="text-sm font-semibold text-slate-900">2. Printer &amp; options</h2>
               <div className="mt-4 grid gap-4 sm:grid-cols-2">
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-slate-700" htmlFor="print-printer">
@@ -376,18 +504,75 @@ export function UploadAndPrintPage() {
                     {(printers ?? []).map((p) => {
                       const branch = branches.find((b) => b.id === p.branch_id);
                       return (
-                        <option key={p.id} value={p.id}>
-                          {p.label} · {branch?.code ?? 'Branch'} · {p.connection === 'network' ? 'Network' : 'USB'}
+                        <option key={p.id} value={p.id} disabled={!p.agent_online}>
+                          {p.label} · {branch?.code ?? 'Branch'} ·{' '}
+                          {p.connection === 'network' ? 'Network' : 'USB'}
                           {p.capabilities.colour ? ' · Colour' : ' · Mono'}
                           {p.capabilities.duplex ? ' · Duplex' : ''}
+                          {!p.agent_online ? ' · agent offline' : ''}
                         </option>
                       );
                     })}
                   </select>
                   {selectedPrinter && (
-                    <p className="mt-1 text-[11px] text-slate-500">
-                      Windows printer: <code>{selectedPrinter.windows_name}</code> · status{' '}
-                      {selectedPrinter.windows_status ?? 'Unknown'}
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="text-slate-500">
+                        Windows printer: <code>{selectedPrinter.windows_name}</code>
+                      </span>
+                      <span
+                        className={`rounded-full border px-2 py-0.5 font-semibold ${
+                          agentOnline
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                            : 'border-rose-200 bg-rose-50 text-rose-700'
+                        }`}
+                      >
+                        {agentOnline ? 'Agent online' : 'Agent offline'}
+                      </span>
+                      <span
+                        className={`rounded-full border px-2 py-0.5 font-semibold ${
+                          sumatraMissing
+                            ? 'border-rose-200 bg-rose-50 text-rose-700'
+                            : 'border-slate-200 bg-slate-50 text-slate-600'
+                        }`}
+                      >
+                        {sumatraMissing
+                          ? 'SumatraPDF missing'
+                          : selectedPrinter.agent_tools?.sumatraPdf === true
+                            ? 'SumatraPDF ready'
+                            : 'SumatraPDF not reported'}
+                      </span>
+                      <span
+                        className={`rounded-full border px-2 py-0.5 font-semibold ${
+                          libreofficeMissing
+                            ? 'border-rose-200 bg-rose-50 text-rose-700'
+                            : 'border-slate-200 bg-slate-50 text-slate-600'
+                        }`}
+                      >
+                        {libreofficeMissing
+                          ? 'LibreOffice missing'
+                          : selectedPrinter.agent_tools?.libreoffice === true
+                            ? 'LibreOffice ready'
+                            : 'LibreOffice not reported'}
+                      </span>
+                    </div>
+                  )}
+                  {selectedPrinter && !agentOnline && (
+                    <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                      The computer for this printer is offline. Check that it is switched on and
+                      the NKPS Local Agent is running, or choose another printer.
+                    </p>
+                  )}
+                  {selectedPrinter && agentOnline && sumatraMissing && (
+                    <p className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-700">
+                      SumatraPDF was not detected on this branch computer. Ask IT Admin to install
+                      it (or set NKPS_SUMATRA_PATH) and restart the agent.
+                    </p>
+                  )}
+                  {selectedPrinter && agentOnline && libreofficeMissing && (
+                    <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                      LibreOffice was not detected on this branch computer. PDFs can still print,
+                      but Word, Excel, PowerPoint, text and image files cannot be converted until
+                      it is installed.
                     </p>
                   )}
                 </div>
@@ -556,11 +741,11 @@ export function UploadAndPrintPage() {
 
           <aside className="space-y-4">
             <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-              <h2 className="text-sm font-semibold text-slate-900">3. Review & submit</h2>
+              <h2 className="text-sm font-semibold text-slate-900">3. Review &amp; submit</h2>
               <dl className="mt-3 space-y-2 text-xs">
                 <div className="flex justify-between gap-3">
                   <dt className="text-slate-500">File</dt>
-                  <dd className="max-w-[60%] truncate text-right font-medium text-slate-800">
+                  <dd className="max-w-[60%] truncate text-right font-medium text-slate-800" title={file?.name}>
                     {file?.name ?? 'No file chosen'}
                   </dd>
                 </div>
@@ -581,14 +766,47 @@ export function UploadAndPrintPage() {
                 <div className="flex justify-between gap-3">
                   <dt className="text-slate-500">Estimated pages</dt>
                   <dd className="text-right font-medium text-slate-800">
-                    {estimatedPages} {isPdf(file) ? '' : '(office/image; final count is set by agent)'}
+                    {selectedPages} × {options.copies} = {estimatedEffectivePages}
+                    {isPdf(file) ? '' : ' (office/image; final count is set by agent)'}
                   </dd>
                 </div>
+                {limits && limits.daily_limit > 0 && (
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-slate-500">Daily quota</dt>
+                    <dd className="text-right font-medium text-slate-800">
+                      {limits.used_today} used · {remainingPages ?? 0} remaining of {limits.daily_limit}
+                    </dd>
+                  </div>
+                )}
+                {limits && limits.approval_threshold > 0 && (
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-slate-500">Approval threshold</dt>
+                    <dd className="text-right font-medium text-slate-800">
+                      Above {limits.approval_threshold} pages
+                    </dd>
+                  </div>
+                )}
               </dl>
+
+              {overDailyLimit && (
+                <p className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-700">
+                  This job is estimated at {estimatedEffectivePages} pages, which is more than the{' '}
+                  {remainingPages ?? 0} pages left in today&apos;s limit. Reduce copies/pages or
+                  try again tomorrow.
+                </p>
+              )}
+              {approvalLikely && (
+                <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                  Estimated pages are above the {limits?.approval_threshold}-page threshold, so
+                  this job will wait in the Print Queue for Principal or IT Admin approval.
+                </p>
+              )}
 
               <button
                 type="submit"
-                disabled={submitMutation.isPending || !file || !selectedPrinter || !validation.ok}
+                disabled={
+                  submitMutation.isPending || !file || !printerReady || !validation.ok
+                }
                 className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-800 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Printer className="h-4 w-4" />

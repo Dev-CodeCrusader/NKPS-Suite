@@ -3,8 +3,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   buildSumatraSettings,
-  countPdfPagesFromBytes,
   normalizePrintOptions,
+  resolvePdfPageCount,
   type PrintOptions,
 } from '@nkps/shared';
 import type { ApiClient } from './api.js';
@@ -176,6 +176,14 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+export interface PrintAuthorization {
+  allowed?: boolean;
+  reason?: string;
+  message?: string;
+  page_count?: number;
+  effective_pages?: number;
+}
+
 export interface PrintHandlerDeps {
   config?: AgentConfig;
   api?: ApiClient;
@@ -184,30 +192,65 @@ export interface PrintHandlerDeps {
   tools?: ToolPaths;
   /** Optional override for tests. */
   getPrinterStatus?: (windowsName: string) => Promise<string>;
+  /** Optional override for tests. */
+  runProcess?: typeof runProcess;
+  /** Optional override for tests. */
+  fetchImpl?: typeof fetch;
+}
+
+/** Removes leftover `tmp/job-*` folders from an interrupted previous run. */
+export function cleanupStalePrintTempDirs(
+  config: Pick<AgentConfig, 'dataDir'>,
+): number {
+  const tmpRoot = path.join(config.dataDir ?? '.', 'tmp');
+  let removed = 0;
+  try {
+    for (const entry of fs.readdirSync(tmpRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !entry.name.startsWith('job-')) continue;
+      try {
+        fs.rmSync(path.join(tmpRoot, entry.name), { recursive: true, force: true });
+        removed += 1;
+      } catch {
+        // Best effort cleanup; the current job will use a fresh folder.
+      }
+    }
+  } catch {
+    // Folder does not exist yet.
+  }
+  return removed;
 }
 
 async function downloadToFile(
   api: ApiClient,
   fileId: string,
   dest: string,
+  timeoutMs: number,
+  fetchImpl: typeof fetch,
 ): Promise<void> {
   let signed: { url: string; expiresIn: number };
   try {
     signed = await api.getFileDownloadUrl(fileId);
   } catch (err) {
-    throw new JobError(`Could not get a download link for the file: ${errorMessage(err)}`, true);
+    throw new JobError(`Could not get a download link for the file: ${errorMessage(err)}`, false);
   }
 
   let res: Response;
   try {
-    res = await fetch(signed.url, { signal: AbortSignal.timeout(120_000) });
+    res = await fetchImpl(signed.url, {
+      signal: AbortSignal.timeout(Math.max(1_000, Math.min(120_000, timeoutMs))),
+    });
   } catch (err) {
-    throw new JobError(`Could not download the file from storage: ${errorMessage(err)}`, true);
+    throw new JobError(`Could not download the file from storage: ${errorMessage(err)}`, false);
   }
   if (!res.ok) {
-    throw new JobError(`Could not download the file from storage (HTTP ${res.status}).`, res.status >= 500);
+    throw new JobError(`Could not download the file from storage (HTTP ${res.status}).`, false);
   }
-  const bytes = Buffer.from(await res.arrayBuffer());
+  let bytes: Buffer;
+  try {
+    bytes = Buffer.from(await res.arrayBuffer());
+  } catch (err) {
+    throw new JobError(`Could not read the downloaded file: ${errorMessage(err)}`, false);
+  }
   if (bytes.length === 0) {
     throw new JobError('The file downloaded from storage is empty.', false);
   }
@@ -215,6 +258,7 @@ async function downloadToFile(
 }
 
 async function convertToPdf(
+  spawnProcess: typeof runProcess,
   libreofficePath: string,
   inputPath: string,
   outDir: string,
@@ -222,7 +266,7 @@ async function convertToPdf(
   timeoutMs: number,
 ): Promise<string> {
   const profileUrl = pathToFileURL(profileDir).href;
-  const res = await runProcess(
+  const res = await spawnProcess(
     libreofficePath,
     [
       '--headless',
@@ -263,11 +307,46 @@ async function convertToPdf(
   );
 }
 
-/** Creates the `print` job handler: download, convert if needed, then print via SumatraPDF. */
+/** Plain-language message when the portal refuses to authorize printing. */
+export function printAuthorizationFailure(
+  authorization: PrintAuthorization | null | undefined,
+): string {
+  const message =
+    authorization && typeof authorization.message === 'string'
+      ? authorization.message.trim()
+      : '';
+  if (message) return message;
+  switch (authorization?.reason) {
+    case 'approval_required':
+      return 'This job needs approval before it can print. Ask the Principal or IT Admin to approve it in the Print Queue.';
+    case 'daily_limit':
+      return 'Daily print page limit reached. Try again tomorrow or ask IT Admin to raise the limit.';
+    case 'printer_unavailable':
+      return 'The selected printer is no longer available. Choose another printer and submit the job again.';
+    case 'not_assigned':
+      return 'This print job is no longer assigned to this agent or was cancelled.';
+    default:
+      return 'The portal did not authorize printing this job.';
+  }
+}
+
+function positivePageCount(value: unknown): number | null {
+  const n = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN;
+  if (!Number.isFinite(n)) return null;
+  const whole = Math.floor(n);
+  return whole >= 1 && whole <= 1_000_000 ? whole : null;
+}
+
+/** Creates the `print` job handler: download, convert if needed, authorize, then print via SumatraPDF. */
 export function createPrintHandler(deps: PrintHandlerDeps = {}) {
   return async function handlePrint(
     job: AgentJob,
-    ctx?: { config: AgentConfig; api: ApiClient; logger: Logger },
+    ctx?: {
+      config: AgentConfig;
+      api: ApiClient;
+      logger: Logger;
+      tools?: ToolPaths;
+    },
   ): Promise<Record<string, unknown>> {
     const config = deps.config ?? ctx?.config;
     const api = deps.api ?? ctx?.api;
@@ -276,9 +355,27 @@ export function createPrintHandler(deps: PrintHandlerDeps = {}) {
       throw new JobError('The print handler is not configured.', false);
     }
     const startedAt = Date.now();
+    const totalBudgetMs = Math.max(5, job.timeout_seconds || 120) * 1000;
+    // Stop a little before the runner's timeout race so a handler never keeps
+    // running (and possibly printing) after the job was reported as failed.
+    const budgetLeftMs = () => totalBudgetMs - (Date.now() - startedAt) - 1_500;
+    const ensureBudget = (neededMs: number, stage: string): void => {
+      if (budgetLeftMs() < neededMs) {
+        throw new JobError(
+          `There was not enough time left to ${stage}. Check the printer and retry the job.`,
+          false,
+        );
+      }
+    };
+
+    const removedStale = cleanupStalePrintTempDirs(config);
+    if (removedStale > 0) {
+      logger.info('Removed leftover print temporary folders.', { removed: removedStale });
+    }
+
     const payload = parsePrintPayload(job.payload);
     const label = payload.printer.label || payload.printer.windowsName;
-    const tools = deps.tools ?? discoverTools(config);
+    const tools = deps.tools ?? ctx?.tools ?? discoverTools(config);
     const ext = detectExtension(payload.fileName, payload.fileMime);
     const pdf = isPdfFile(ext, payload.fileMime);
 
@@ -296,7 +393,15 @@ export function createPrintHandler(deps: PrintHandlerDeps = {}) {
     }
 
     const getStatus = deps.getPrinterStatus ?? getWindowsPrinterStatus;
-    const status = await getStatus(payload.printer.windowsName);
+    let status: string;
+    try {
+      status = await getStatus(payload.printer.windowsName);
+    } catch (err) {
+      throw new JobError(
+        `Could not check printer "${label}" on this computer: ${errorMessage(err)}`,
+        false,
+      );
+    }
     if (normalizedStatus(status) === 'NOT FOUND') {
       throw new JobError(
         `Printer "${label}" was not found on this computer. Check that it is installed and connected, then retry.`,
@@ -311,6 +416,7 @@ export function createPrintHandler(deps: PrintHandlerDeps = {}) {
       );
     }
 
+    ensureBudget(2_000, 'download the file');
     const workDir = path.join(config.dataDir ?? '.', 'tmp', `job-${safeId(job.id)}`);
     fs.rmSync(workDir, { recursive: true, force: true });
     fs.mkdirSync(path.join(workDir, 'out'), { recursive: true });
@@ -318,39 +424,70 @@ export function createPrintHandler(deps: PrintHandlerDeps = {}) {
 
     try {
       const inputPath = path.join(workDir, `input.${ext}`);
-      await downloadToFile(api, payload.fileId, inputPath);
-
-      const remainingBudgetMs = () =>
-        Math.max(10_000, Math.min(300_000, job.timeout_seconds * 1000 - (Date.now() - startedAt)));
+      await downloadToFile(
+        api,
+        payload.fileId,
+        inputPath,
+        Math.min(budgetLeftMs(), 120_000),
+        deps.fetchImpl ?? fetch,
+      );
 
       let pdfPath = inputPath;
       if (!pdf) {
+        ensureBudget(2_000, 'convert the document');
         logger.info('Converting document to PDF with LibreOffice.', {
           jobId: job.id,
           extension: ext,
         });
         pdfPath = await convertToPdf(
+          deps.runProcess ?? runProcess,
           tools.libreoffice!,
           inputPath,
           path.join(workDir, 'out'),
           path.join(workDir, 'lo-profile'),
-          Math.min(remainingBudgetMs(), 150_000),
+          Math.min(budgetLeftMs(), 150_000),
         );
       }
 
-      let pageCount: number | null = null;
+      let pdfBytes: Buffer;
       try {
-        pageCount = countPdfPagesFromBytes(fs.readFileSync(pdfPath));
-      } catch {
-        pageCount = null;
+        pdfBytes = fs.readFileSync(pdfPath);
+      } catch (err) {
+        throw new JobError(`The document could not be read after conversion: ${errorMessage(err)}`, false);
       }
+      let pageCount = await resolvePdfPageCount(pdfBytes);
       if (pageCount === null) {
         pageCount =
-          (typeof payload.rawOptions.pageCount === 'number' && payload.rawOptions.pageCount > 0
-            ? payload.rawOptions.pageCount
-            : null) ?? payload.options.pageCount ?? payload.pageCount ?? null;
+          positivePageCount(payload.pageCount) ??
+          positivePageCount(payload.options.pageCount) ??
+          positivePageCount(payload.rawOptions.pageCount) ??
+          1;
       }
 
+      // The server is the source of truth for daily limits and approvals,
+      // using the real page count discovered on this branch computer.
+      ensureBudget(1_000, 'authorize printing with the portal');
+      let authorization: PrintAuthorization;
+      try {
+        authorization = await api.callRpc<PrintAuthorization>(
+          'print',
+          'authorize_print_execution',
+          {
+            p_agent_job_id: job.id,
+            p_page_count: pageCount,
+          },
+        );
+      } catch (err) {
+        throw new JobError(
+          `Could not authorize printing with the portal: ${errorMessage(err)}`,
+          false,
+        );
+      }
+      if (!authorization || authorization.allowed !== true) {
+        throw new JobError(printAuthorizationFailure(authorization), false);
+      }
+
+      ensureBudget(1_000, 'send the document to the printer');
       const settings = buildSumatraSettings(payload.options);
       logger.info('Sending document to printer with SumatraPDF.', {
         jobId: job.id,
@@ -359,10 +496,10 @@ export function createPrintHandler(deps: PrintHandlerDeps = {}) {
         pageCount,
       });
 
-      const res = await runProcess(
+      const res = await (deps.runProcess ?? runProcess)(
         tools.sumatraPdf,
         buildSumatraArgs(payload.printer.windowsName, settings, pdfPath),
-        { timeoutMs: remainingBudgetMs(), maxOutputBytes: 64 * 1024 },
+        { timeoutMs: Math.max(1_000, budgetLeftMs()), maxOutputBytes: 64 * 1024 },
       );
       if (res.spawnError) {
         throw new JobError(`SumatraPDF could not start: ${res.spawnError}`, false);

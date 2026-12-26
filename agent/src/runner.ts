@@ -120,11 +120,16 @@ export class AgentRuntime {
   private async heartbeatOnce(reason: string): Promise<void> {
     try {
       const freeDiskBytes = getFreeDiskBytes(this.config.dataDir ?? process.cwd());
+      const toolPaths = discoverTools(this.config);
       const payload = {
         ...registrationInfo(),
         version: this.version,
         freeDiskBytes,
         capabilities: ['print', 'printers.sync', 'ping'],
+        tools: {
+          sumatraPdf: Boolean(toolPaths.sumatraPdf),
+          libreoffice: Boolean(toolPaths.libreoffice),
+        },
       };
       await this.api.callRpc('core', 'agent_heartbeat', { p_payload: payload });
       this.logger.debug('Heartbeat sent.', { reason });

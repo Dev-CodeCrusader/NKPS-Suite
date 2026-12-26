@@ -1,6 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  AlertTriangle,
   Check,
   Copy,
   KeyRound,
@@ -24,6 +25,11 @@ import { useAuth } from '../../lib/authContext';
 import { coreDb } from '../../lib/supabase';
 import { formatDateTime, relativeTime } from './ui';
 
+interface AgentTools {
+  sumatraPdf?: boolean;
+  libreoffice?: boolean;
+}
+
 interface AgentStatusRow {
   id: string;
   branch_id: string;
@@ -33,6 +39,7 @@ interface AgentStatusRow {
   version: string | null;
   platform: string | null;
   capabilities: string[];
+  tools: AgentTools | null;
   free_disk_bytes: number | null;
   last_heartbeat_at: string | null;
   registered_at: string | null;
@@ -41,6 +48,23 @@ interface AgentStatusRow {
   is_online: boolean;
   active_job_count: number;
   created_at: string;
+}
+
+interface ConfirmDialog {
+  type: 'reissue' | 'revoke';
+  agent: AgentStatusRow;
+}
+
+function toolLabel(value: boolean | undefined): string {
+  if (value === true) return 'Ready';
+  if (value === false) return 'Missing';
+  return 'Not reported';
+}
+
+function toolClass(value: boolean | undefined): string {
+  if (value === true) return 'text-emerald-700';
+  if (value === false) return 'text-rose-700';
+  return 'text-slate-600';
 }
 
 interface PairingInfo {
@@ -83,6 +107,8 @@ export function AgentsPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [expandedAgentId, setExpandedAgentId] = useState<string | null>(null);
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmDialog | null>(null);
+  const [reissuing, setReissuing] = useState(false);
 
   const manageableBranches = useMemo(
     () =>
@@ -206,16 +232,10 @@ export function AgentsPage() {
   };
 
   // Reissue returns the code; capture it so the admin can see it immediately.
-  const reissueWithCode = async (agent: AgentStatusRow) => {
-    if (
-      !window.confirm(
-        `Reissue a pairing code for "${agent.name}"? The current credential and any pending jobs for this agent will stop working until it is paired again.`,
-      )
-    ) {
-      return;
-    }
+  const performReissue = async (agent: AgentStatusRow) => {
     setErrorMsg(null);
     setNotice(null);
+    setReissuing(true);
     try {
       const { data: result, error: rpcErr } = await coreDb().rpc('reissue_agent_pairing_code', {
         p_agent_id: agent.id,
@@ -230,8 +250,39 @@ export function AgentsPage() {
     } catch (err) {
       setNotice(null);
       setErrorMsg(err instanceof Error ? err.message : 'Could not reissue the pairing code.');
+    } finally {
+      setReissuing(false);
     }
   };
+
+  const performRevoke = (agent: AgentStatusRow) => {
+    setErrorMsg(null);
+    setNotice(null);
+    rpcMutation.mutate({
+      fn: 'revoke_agent',
+      args: { p_agent_id: agent.id },
+      label: `${agent.name} was revoked.`,
+    });
+  };
+
+  const openConfirm = (type: ConfirmDialog['type'], agent: AgentStatusRow) => {
+    setErrorMsg(null);
+    setNotice(null);
+    setConfirmDialog({ type, agent });
+  };
+
+  const confirmDialogAction = () => {
+    if (!confirmDialog) return;
+    const { type, agent } = confirmDialog;
+    setConfirmDialog(null);
+    if (type === 'reissue') {
+      void performReissue(agent);
+    } else {
+      performRevoke(agent);
+    }
+  };
+
+  const busy = reissuing || rpcMutation.isPending;
 
   const copyPairingCode = async () => {
     if (!pairing) return;
@@ -416,6 +467,9 @@ export function AgentsPage() {
             const agentJobs = jobsByAgent.get(agent.id) ?? [];
             const expanded = expandedAgentId === agent.id;
             const canManage = isSuperAdmin || can(PERMISSION_KEYS.PRINT_MANAGE, agent.branch_id);
+            const tools = agent.tools ?? {};
+            const sumatraMissing = tools.sumatraPdf === false;
+            const libreofficeMissing = tools.libreoffice === false;
             return (
               <section
                 key={agent.id}
@@ -459,6 +513,16 @@ export function AgentsPage() {
                             {agent.last_heartbeat_at ? 'Offline' : 'Waiting for first connection'}
                           </span>
                         )}
+                        {!revoked && sumatraMissing && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-700">
+                            <AlertTriangle className="h-3 w-3" /> SumatraPDF missing
+                          </span>
+                        )}
+                        {!revoked && libreofficeMissing && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                            <AlertTriangle className="h-3 w-3" /> LibreOffice missing
+                          </span>
+                        )}
                       </div>
                       <p className="mt-1 text-xs text-slate-500">{branchName(agent.branch_id)}</p>
                       <dl className="mt-2 grid gap-x-6 gap-y-1 text-[11px] text-slate-500 sm:grid-cols-2">
@@ -476,7 +540,10 @@ export function AgentsPage() {
                         </div>
                         <div>
                           <dt className="inline text-slate-400">Last heartbeat: </dt>
-                          <dd className="inline font-medium text-slate-700">
+                          <dd
+                            className="inline font-medium text-slate-700"
+                            title={formatDateTime(agent.last_heartbeat_at)}
+                          >
                             {relativeTime(agent.last_heartbeat_at)}
                           </dd>
                         </div>
@@ -500,6 +567,18 @@ export function AgentsPage() {
                             {agent.active_job_count}
                           </dd>
                         </div>
+                        <div>
+                          <dt className="inline text-slate-400">SumatraPDF: </dt>
+                          <dd className={`inline font-medium ${toolClass(tools.sumatraPdf)}`}>
+                            {toolLabel(tools.sumatraPdf)}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="inline text-slate-400">LibreOffice: </dt>
+                          <dd className={`inline font-medium ${toolClass(tools.libreoffice)}`}>
+                            {toolLabel(tools.libreoffice)}
+                          </dd>
+                        </div>
                       </dl>
                     </div>
                   </div>
@@ -508,7 +587,7 @@ export function AgentsPage() {
                     <div className="flex flex-wrap gap-1.5">
                       <button
                         type="button"
-                        disabled={rpcMutation.isPending || !agent.is_online}
+                        disabled={busy || !agent.is_online}
                         onClick={() => {
                           setErrorMsg(null);
                           setNotice(null);
@@ -524,7 +603,7 @@ export function AgentsPage() {
                       </button>
                       <button
                         type="button"
-                        disabled={rpcMutation.isPending}
+                        disabled={busy}
                         onClick={() => {
                           setErrorMsg(null);
                           setNotice(null);
@@ -540,30 +619,16 @@ export function AgentsPage() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => void reissueWithCode(agent)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
+                        disabled={busy}
+                        onClick={() => openConfirm('reissue', agent)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-40"
                       >
                         <KeyRound className="h-3.5 w-3.5" /> Re-pair
                       </button>
                       <button
                         type="button"
-                        disabled={rpcMutation.isPending}
-                        onClick={() => {
-                          if (
-                            !window.confirm(
-                              `Revoke "${agent.name}"? Its credential stops working immediately and jobs assigned to it are cancelled.`,
-                            )
-                          ) {
-                            return;
-                          }
-                          setErrorMsg(null);
-                          setNotice(null);
-                          rpcMutation.mutate({
-                            fn: 'revoke_agent',
-                            args: { p_agent_id: agent.id },
-                            label: `${agent.name} was revoked.`,
-                          });
-                        }}
+                        disabled={busy}
+                        onClick={() => openConfirm('revoke', agent)}
                         className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-40"
                       >
                         <ShieldOff className="h-3.5 w-3.5" /> Revoke
@@ -571,6 +636,28 @@ export function AgentsPage() {
                     </div>
                   )}
                 </div>
+
+                {!revoked && (sumatraMissing || libreofficeMissing) && (
+                  <div className="mx-5 mb-4 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {sumatraMissing && (
+                        <>
+                          SumatraPDF was not detected on this computer, so print jobs cannot
+                          run. Ask IT Admin to install SumatraPDF (or set NKPS_SUMATRA_PATH) and
+                          restart the agent.
+                        </>
+                      )}
+                      {sumatraMissing && libreofficeMissing && ' '}
+                      {libreofficeMissing && (
+                        <>
+                          LibreOffice was not detected, so Word, Excel, PowerPoint, text and
+                          image files cannot be converted to PDF. PDFs still print.
+                        </>
+                      )}
+                    </span>
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 px-5 py-2.5">
                   <button
@@ -646,6 +733,65 @@ export function AgentsPage() {
           })
         )}
       </div>
+
+      {confirmDialog && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="agent-confirm-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !busy) setConfirmDialog(null);
+          }}
+        >
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl">
+            <h2 id="agent-confirm-title" className="text-sm font-bold text-slate-900">
+              {confirmDialog.type === 'reissue' ? 'Re-pair branch computer?' : 'Revoke branch computer?'}
+            </h2>
+            <p className="mt-2 text-xs leading-relaxed text-slate-600">
+              {confirmDialog.type === 'reissue' ? (
+                <>
+                  Generate a new pairing code for <strong>{confirmDialog.agent.name}</strong>? The
+                  current credential stops working and pending jobs are cancelled until the
+                  computer is paired again.
+                </>
+              ) : (
+                <>
+                  Revoke <strong>{confirmDialog.agent.name}</strong>? Its credential stops working
+                  immediately and jobs assigned to it are cancelled. You can pair this computer
+                  again later with a new pairing code.
+                </>
+              )}
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setConfirmDialog(null)}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                {confirmDialog.type === 'reissue' ? 'Keep current pairing' : 'Keep agent'}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={confirmDialogAction}
+                className={`rounded-lg px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-50 ${
+                  confirmDialog.type === 'reissue'
+                    ? 'bg-amber-700 hover:bg-amber-800'
+                    : 'bg-rose-700 hover:bg-rose-800'
+                }`}
+              >
+                {busy
+                  ? 'Working…'
+                  : confirmDialog.type === 'reissue'
+                    ? 'Generate pairing code'
+                    : 'Revoke agent'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
