@@ -11,7 +11,13 @@ import type { ApiClient } from './api.js';
 import { JobError } from './jobError.js';
 import type { Logger } from './logger.js';
 import { runProcess } from './process.js';
-import { discoverTools, getWindowsPrinterStatus } from './tools.js';
+import {
+  discoverTools,
+  getWindowsPrinterStatus,
+  printAndVerifyWindowsJob,
+  type PrintVerificationResult,
+  type WindowsPrintInput,
+} from './tools.js';
 import type { AgentConfig, AgentJob, ToolPaths } from './types.js';
 
 export interface PrintPayloadPrinter {
@@ -30,6 +36,7 @@ export interface PrintPayload {
   printer: PrintPayloadPrinter;
   rawOptions: Partial<PrintOptions>;
   options: PrintOptions;
+  completionTimeoutSeconds?: number;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -55,6 +62,12 @@ export function parsePrintPayload(payload: unknown): PrintPayload {
   }
   const rawOptions = asRecord(root.options) ?? {};
   const options = normalizePrintOptions(rawOptions as Partial<PrintOptions>);
+  const completionTimeoutSeconds =
+    typeof root.completionTimeoutSeconds === 'number' &&
+    Number.isFinite(root.completionTimeoutSeconds) &&
+    root.completionTimeoutSeconds > 0
+      ? Math.min(600, Math.max(5, Math.floor(root.completionTimeoutSeconds)))
+      : undefined;
   return {
     printJobId: typeof root.printJobId === 'string' ? root.printJobId : undefined,
     fileId,
@@ -69,6 +82,7 @@ export function parsePrintPayload(payload: unknown): PrintPayload {
     },
     rawOptions: rawOptions as Partial<PrintOptions>,
     options,
+    completionTimeoutSeconds,
   };
 }
 
@@ -176,6 +190,43 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/** Plain-language message when the Windows spooler did not confirm printing. */
+export function spoolPrintFailure(
+  result: PrintVerificationResult,
+  label: string,
+): string {
+  const status = (result.lastStatus ?? '').trim();
+  const detail = (result.detail ?? result.reason ?? '').trim();
+  if (result.outcome === 'no_job') {
+    return `Windows did not accept a print job for printer "${label}". Check that the printer is switched on and connected, then retry the job.`;
+  }
+  if (result.outcome === 'spawn_error') {
+    return `Could not start printing on "${label}": ${
+      detail || 'SumatraPDF could not be started.'
+    }`;
+  }
+  if (result.outcome === 'timeout') {
+    const reason = printerUnavailableReason(status);
+    if (reason) {
+      return `Printer "${label}" is ${reason}. The print job was cancelled before it printed. Fix the printer and retry the job.`;
+    }
+    return `Printer "${label}" did not finish printing in time. The print job was cancelled in the Windows print queue. Check the printer and retry the job.`;
+  }
+  if (result.outcome === 'failed') {
+    const reason = printerUnavailableReason(status);
+    if (reason) {
+      return `Printer "${label}" is ${reason}. The print job was cancelled and nothing was printed. Fix the printer and retry the job.`;
+    }
+    if (result.sumatraExitCode !== null && result.sumatraExitCode !== 0) {
+      return plainPrintFailure(detail || `SumatraPDF exit code ${result.sumatraExitCode}`, label);
+    }
+    return `Windows could not print on "${label}". The print job was cancelled and nothing was printed. ${
+      detail ? plainPrintFailure(detail, label) : 'Check the printer and retry the job.'
+    }`.trim();
+  }
+  return `Printing on "${label}" could not be confirmed. Check the printer and retry the job.`;
+}
+
 export interface PrintAuthorization {
   allowed?: boolean;
   reason?: string;
@@ -183,6 +234,10 @@ export interface PrintAuthorization {
   page_count?: number;
   effective_pages?: number;
 }
+
+export type PrintJobExecutor = (
+  input: WindowsPrintInput,
+) => Promise<PrintVerificationResult>;
 
 export interface PrintHandlerDeps {
   config?: AgentConfig;
@@ -194,6 +249,8 @@ export interface PrintHandlerDeps {
   getPrinterStatus?: (windowsName: string) => Promise<string>;
   /** Optional override for tests. */
   runProcess?: typeof runProcess;
+  /** Optional override for tests. Sends the document to the spooler and verifies completion. */
+  runPrintJob?: PrintJobExecutor;
   /** Optional override for tests. */
   fetchImpl?: typeof fetch;
 }
@@ -487,32 +544,69 @@ export function createPrintHandler(deps: PrintHandlerDeps = {}) {
         throw new JobError(printAuthorizationFailure(authorization), false);
       }
 
-      ensureBudget(1_000, 'send the document to the printer');
+      ensureBudget(20_000, 'send the document to the printer and confirm it printed');
       const settings = buildSumatraSettings(payload.options);
+      const token = safeId(job.id);
+      const spoolPdfPath = path.join(workDir, `nkps-${token}.pdf`);
+      try {
+        if (path.resolve(pdfPath) !== path.resolve(spoolPdfPath)) {
+          fs.renameSync(pdfPath, spoolPdfPath);
+        }
+      } catch (err) {
+        throw new JobError(
+          `The print file could not be prepared for printing: ${errorMessage(err)}`,
+          false,
+        );
+      }
+
+      const timeoutSeconds = payload.completionTimeoutSeconds ?? 120;
+      const printTimeoutMs = Math.max(
+        5_000,
+        Math.min(budgetLeftMs() - 10_000, (timeoutSeconds + 5) * 1000),
+      );
       logger.info('Sending document to printer with SumatraPDF.', {
         jobId: job.id,
         printer: payload.printer.windowsName,
         settings,
         pageCount,
+        timeoutMs: printTimeoutMs,
       });
 
-      const res = await (deps.runProcess ?? runProcess)(
-        tools.sumatraPdf,
-        buildSumatraArgs(payload.printer.windowsName, settings, pdfPath),
-        { timeoutMs: Math.max(1_000, budgetLeftMs()), maxOutputBytes: 64 * 1024 },
-      );
-      if (res.spawnError) {
-        throw new JobError(`SumatraPDF could not start: ${res.spawnError}`, false);
-      }
-      if (res.timedOut) {
+      const executePrint: PrintJobExecutor =
+        deps.runPrintJob ??
+        ((input) => printAndVerifyWindowsJob(input));
+      let res: PrintVerificationResult;
+      try {
+        res = await executePrint({
+          sumatraPath: tools.sumatraPdf,
+          args: buildSumatraArgs(payload.printer.windowsName, settings, spoolPdfPath),
+          printerName: payload.printer.windowsName,
+          timeoutMs: printTimeoutMs,
+          token: `nkps-${token}`,
+        });
+      } catch (err) {
         throw new JobError(
-          `Printing to "${label}" did not finish in time. Check the printer, then retry the job.`,
+          `Could not monitor printing on "${label}": ${errorMessage(err)}`,
           false,
         );
       }
-      if (res.code !== 0) {
-        throw new JobError(plainPrintFailure(res.stderr || res.stdout, label), false);
+      if (!res || res.outcome !== 'printed') {
+        logger.warn('Printing was not confirmed by the Windows print spooler.', {
+          jobId: job.id,
+          printer: payload.printer.windowsName,
+          outcome: res?.outcome,
+          status: res?.lastStatus,
+          exitCode: res?.sumatraExitCode,
+          reason: res?.reason,
+        });
+        throw new JobError(spoolPrintFailure(res ?? { outcome: 'no_job', sumatraExitCode: null }, label), false);
       }
+      logger.info('Windows print spooler confirmed the job printed.', {
+        jobId: job.id,
+        printer: payload.printer.windowsName,
+        jobIds: res.jobIds,
+        status: res.lastStatus,
+      });
 
       return {
         printJobId: payload.printJobId ?? null,
@@ -521,6 +615,8 @@ export function createPrintHandler(deps: PrintHandlerDeps = {}) {
         pageCount,
         copies: payload.options.copies,
         settings,
+        spoolJobIds: res.jobIds ?? [],
+        verified: 'spooler_completed',
         completedAt: new Date().toISOString(),
       };
     } finally {

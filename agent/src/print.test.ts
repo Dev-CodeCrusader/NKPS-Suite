@@ -14,6 +14,7 @@ import {
   plainPrintFailure,
   printAuthorizationFailure,
   printerUnavailableReason,
+  spoolPrintFailure,
 } from './print.js';
 import type { AgentConfig, AgentJob } from './types.js';
 
@@ -129,6 +130,17 @@ function okProcess() {
   }));
 }
 
+function okPrint() {
+  return vi.fn(async (_input: unknown) => ({
+    outcome: 'printed' as const,
+    sumatraExitCode: 0,
+    jobIds: ['42'],
+    lastStatus: 'Printing',
+    reason: null,
+    detail: null,
+  }));
+}
+
 describe('agent print helpers', () => {
   it('maps printer status strings to blocking plain-language reasons', () => {
     expect(printerUnavailableReason('Normal')).toBeNull();
@@ -187,6 +199,33 @@ describe('agent print helpers', () => {
     expect(isPdfFile('docx', null)).toBe(false);
   });
 
+  it('maps spooler verification outcomes to plain-language failures', () => {
+    expect(
+      spoolPrintFailure({ outcome: 'no_job', sumatraExitCode: 0 }, 'Lab Printer'),
+    ).toContain('did not accept a print job');
+    expect(
+      spoolPrintFailure(
+        { outcome: 'timeout', sumatraExitCode: 0, lastStatus: 'Offline' },
+        'Lab Printer',
+      ),
+    ).toContain('is offline');
+    expect(
+      spoolPrintFailure(
+        { outcome: 'failed', sumatraExitCode: 0, lastStatus: 'Paper Jam' },
+        'Lab Printer',
+      ),
+    ).toContain('paper jam');
+    expect(
+      spoolPrintFailure(
+        { outcome: 'failed', sumatraExitCode: 3, detail: 'Printer is offline' },
+        'Lab Printer',
+      ),
+    ).toContain('offline');
+    expect(
+      spoolPrintFailure({ outcome: 'spawn_error', sumatraExitCode: null, reason: 'No file' }, 'Lab Printer'),
+    ).toContain('Could not start printing');
+  });
+
   it('maps authorization denials to plain-language messages', () => {
     expect(printAuthorizationFailure({ reason: 'daily_limit', message: 'Limit reached.' })).toBe(
       'Limit reached.',
@@ -199,12 +238,13 @@ describe('agent print helpers', () => {
 });
 
 describe('agent print handler', () => {
-  it('downloads, authorizes with the real page count, prints, and cleans up temp files', async () => {
+  it('downloads, authorizes with the real page count, prints, verifies the spooler, and cleans up temp files', async () => {
     const dataDir = makeDataDir();
     const staleDir = path.join(dataDir, 'tmp', 'job-stale');
     fs.mkdirSync(staleDir, { recursive: true });
     const { api, getFileDownloadUrl, callRpc } = fakeApi();
     const runProcess = okProcess();
+    const runPrintJob = okPrint();
     const getPrinterStatus = vi.fn(async () => 'Normal');
     const logger = fakeLogger();
     const handler = createPrintHandler({
@@ -214,6 +254,7 @@ describe('agent print handler', () => {
       tools: { sumatraPdf: 'C:\\Tools\\SumatraPDF.exe', libreoffice: 'C:\\Tools\\soffice.exe' },
       getPrinterStatus,
       runProcess,
+      runPrintJob,
       fetchImpl: fakeFetch(),
     });
 
@@ -222,17 +263,29 @@ describe('agent print handler', () => {
     expect(result.printed).toBe(true);
     expect(result.pageCount).toBe(2);
     expect(result.printer).toBe('Lab Printer');
+    expect(result.verified).toBe('spooler_completed');
+    expect(result.spoolJobIds).toEqual(['42']);
     expect(getFileDownloadUrl).toHaveBeenCalledWith('file-1');
-    expect(runProcess).toHaveBeenCalledTimes(1);
-    const [cmd, args, options] = runProcess.mock.calls[0] as unknown as [
-      string,
-      string[],
-      { timeoutMs: number },
-    ];
-    expect(cmd).toBe('C:\\Tools\\SumatraPDF.exe');
-    expect(args.slice(0, 4)).toEqual(['-print-to', 'Lab Printer', '-silent', '-print-settings']);
-    expect(args[4]).toBe('2x,monochrome,simplex,paper=A4,fit');
-    expect(options.timeoutMs).toBeGreaterThan(0);
+    expect(runProcess).not.toHaveBeenCalled();
+    expect(runPrintJob).toHaveBeenCalledTimes(1);
+    const input = runPrintJob.mock.calls[0]?.[0] as unknown as {
+      sumatraPath: string;
+      args: string[];
+      printerName: string;
+      token: string;
+      timeoutMs: number;
+    };
+    expect(input.sumatraPath).toBe('C:\\Tools\\SumatraPDF.exe');
+    expect(input.printerName).toBe('Lab Printer');
+    expect(input.args.slice(0, 5)).toEqual([
+      '-print-to',
+      'Lab Printer',
+      '-silent',
+      '-print-settings',
+      '2x,monochrome,simplex,paper=A4,fit',
+    ]);
+    expect(input.args[5]).toContain('nkps-11111111-2222-4333-8444-555555555555.pdf');
+    expect(input.timeoutMs).toBeGreaterThan(0);
     expect(callRpc).toHaveBeenCalledWith('print', 'authorize_print_execution', {
       p_agent_job_id: '11111111-2222-4333-8444-555555555555',
       p_page_count: 2,
@@ -243,6 +296,60 @@ describe('agent print handler', () => {
       ? fs.readdirSync(path.join(dataDir, 'tmp'))
       : [];
     expect(tmpLeft).toEqual([]);
+  });
+
+  it('marks the job failed when SumatraPDF exits 0 but the spooler has no job', async () => {
+    const { api } = fakeApi();
+    const runPrintJob = vi.fn(async () => ({
+      outcome: 'no_job' as const,
+      sumatraExitCode: 0,
+      jobIds: [],
+      lastStatus: null,
+      reason: null,
+      detail: null,
+    }));
+    const handler = createPrintHandler({
+      config: fakeConfig(makeDataDir()),
+      api,
+      logger: fakeLogger(),
+      tools: { sumatraPdf: 'C:\\Tools\\SumatraPDF.exe', libreoffice: null },
+      getPrinterStatus: vi.fn(async () => 'Normal'),
+      runProcess: okProcess(),
+      runPrintJob,
+      fetchImpl: fakeFetch(),
+    });
+
+    await expect(handler(makeJob(pdfPayload()))).rejects.toMatchObject({
+      message: expect.stringContaining('did not accept a print job'),
+      retryable: false,
+    });
+  });
+
+  it('marks the job failed when the spooler times out while the printer is offline', async () => {
+    const { api } = fakeApi();
+    const runPrintJob = vi.fn(async () => ({
+      outcome: 'timeout' as const,
+      sumatraExitCode: 0,
+      jobIds: ['55'],
+      lastStatus: 'Offline',
+      reason: null,
+      detail: null,
+    }));
+    const handler = createPrintHandler({
+      config: fakeConfig(makeDataDir()),
+      api,
+      logger: fakeLogger(),
+      tools: { sumatraPdf: 'C:\\Tools\\SumatraPDF.exe', libreoffice: null },
+      getPrinterStatus: vi.fn(async () => 'Normal'),
+      runProcess: okProcess(),
+      runPrintJob,
+      fetchImpl: fakeFetch(),
+    });
+
+    await expect(handler(makeJob(pdfPayload()))).rejects.toMatchObject({
+      message: expect.stringContaining('is offline'),
+      retryable: false,
+    });
   });
 
   it('reports missing SumatraPDF without downloading anything', async () => {
@@ -396,6 +503,7 @@ describe('agent print handler', () => {
         return { code: 0, stdout: '', stderr: '', timedOut: false };
       },
     );
+    const runPrintJob = okPrint();
     const handler = createPrintHandler({
       config: fakeConfig(dataDir),
       api,
@@ -403,6 +511,7 @@ describe('agent print handler', () => {
       tools: { sumatraPdf: 'C:\\Tools\\SumatraPDF.exe', libreoffice: 'C:\\Tools\\soffice.exe' },
       getPrinterStatus: vi.fn(async () => 'Normal'),
       runProcess,
+      runPrintJob,
       fetchImpl: fakeFetch('docx-bytes'),
     });
 
@@ -419,7 +528,7 @@ describe('agent print handler', () => {
     );
 
     expect(result.pageCount).toBe(3);
-    expect(runProcess).toHaveBeenCalledTimes(2);
+    expect(runProcess).toHaveBeenCalledTimes(1);
     const convertArgs = runProcess.mock.calls[0]![1] as string[];
     expect(convertArgs).toContain('--headless');
     expect(convertArgs).toContain('--convert-to');
@@ -430,8 +539,9 @@ describe('agent print handler', () => {
       p_agent_job_id: '11111111-2222-4333-8444-555555555555',
       p_page_count: 3,
     });
-    const printArgs = runProcess.mock.calls[1]![1] as string[];
-    expect(printArgs[4]).toBe('color,duplexlong,paper=A4,fit');
+    expect(runPrintJob).toHaveBeenCalledTimes(1);
+    const printInput = runPrintJob.mock.calls[0]?.[0] as unknown as { args: string[] };
+    expect(printInput.args[4]).toBe('color,duplexlong,paper=A4,fit');
   });
 
   it('reports a conversion failure without authorizing or printing', async () => {
@@ -462,14 +572,17 @@ describe('agent print handler', () => {
     expect(runProcess).toHaveBeenCalledTimes(1);
   });
 
-  it('fails cleanly when SumatraPDF times out after authorization', async () => {
+  it('fails cleanly when SumatraPDF times out after authorization and cancels the spooled job', async () => {
     const dataDir = makeDataDir();
     const { api } = fakeApi();
-    const runProcess = vi.fn(async () => ({
-      code: null,
-      stdout: '',
-      stderr: '',
-      timedOut: true,
+    const runProcess = okProcess();
+    const runPrintJob = vi.fn(async () => ({
+      outcome: 'timeout' as const,
+      sumatraExitCode: null,
+      jobIds: ['12'],
+      lastStatus: 'Normal',
+      reason: null,
+      detail: null,
     }));
     const handler = createPrintHandler({
       config: fakeConfig(dataDir),
@@ -478,13 +591,14 @@ describe('agent print handler', () => {
       tools: { sumatraPdf: 'C:\\Tools\\SumatraPDF.exe', libreoffice: null },
       getPrinterStatus: vi.fn(async () => 'Normal'),
       runProcess,
+      runPrintJob,
       fetchImpl: fakeFetch(),
     });
 
     const error = await handler(makeJob(pdfPayload())).catch((err: unknown) => err);
     expect(error).toBeInstanceOf(JobError);
     expect((error as JobError).retryable).toBe(false);
-    expect((error as JobError).message).toContain('did not finish in time');
+    expect((error as JobError).message).toContain('did not finish printing in time');
     expect(fs.existsSync(path.join(dataDir, 'tmp', 'job-11111111222243338444555555555555'))).toBe(false);
   });
 });
